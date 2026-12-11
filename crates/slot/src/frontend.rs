@@ -230,6 +230,7 @@ fn sync_studio(app: &mut App, compositor: &mut Compositor, st: &mut StudioSync) 
             (Legend::Move, G::LeftRight, "Move"),
             (Legend::Reset, G::X, "Reset"),
             (Legend::Hex, G::Y, "Hex"),
+            (Legend::Delete, G::A, "Delete"),
         ] {
             for (left, light) in [(true, false), (false, false), (true, true), (false, true)] {
                 let face = slot_ui::studio_legend(glyph, word, footer_ink(light), left);

@@ -444,6 +444,17 @@ fn delete(root: &Path, index: &Index, cart: &Cart, req: &Request) -> Reply {
     ok()
 }
 
+/// Deletes a game's ROM as Gamebit's delete does without purge: its saves, states, label and
+/// guide stay, so the game picks up where it left off if it comes back.
+pub fn remove_rom(root: &Path, cart: &Cart) -> io::Result<()> {
+    let tag = cart.platform.dir_name();
+    let rom = at(root, &["Games", tag, &file_name(&cart.rom)])
+        .map_err(|r| io::Error::other(r.message))?;
+    fs::remove_file(&rom)?;
+    forget_gift(root, cart.platform, &cart.stem, None);
+    Ok(())
+}
+
 fn forget_gift(root: &Path, platform: Platform, stem: &str, to: Option<&str>) {
     if !root.join(crate::romm::GIFTS).is_file() {
         return;

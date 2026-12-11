@@ -671,3 +671,61 @@ fn the_studio_knows_when_the_marker_lies_below_the_cart() {
         assert_eq!(a.studio().unwrap().marker_below, below, "{panel:?}");
     }
 }
+
+fn to_delete(a: &mut App) {
+    a.apply(Action::SelectTap);
+    for _ in 0..10 {
+        if a.studio().and_then(|s| s.row()) == Some(slot::studio::Row::Delete) {
+            return;
+        }
+        press(a, Btn::Down);
+    }
+    panic!("the studio offered no Delete Game");
+}
+
+#[test]
+fn delete_game_takes_the_rom_off_the_card_and_the_shelf() {
+    let (d, mut a) = on_shelf();
+    let save = d.path().join("Saves/GBA/Emerald.sav");
+    std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+    std::fs::write(&save, b"progress").unwrap();
+    to_delete(&mut a);
+    press(&mut a, Btn::A);
+    assert!(a.studio().is_some(), "it deleted without asking");
+    assert!(d.path().join("Games/GBA/Emerald.gba").is_file());
+    press(&mut a, Btn::A);
+    assert!(a.studio().is_none());
+    assert!(!d.path().join("Games/GBA/Emerald.gba").exists());
+    assert!(save.is_file(), "the save went with the game");
+    assert!(a.carts().all(|c| c.stem != "Emerald"));
+    assert!(a.carts().any(|c| c.stem == "Fusion"));
+}
+
+#[test]
+fn b_on_the_question_leaves_the_game_alone() {
+    let (d, mut a) = on_shelf();
+    to_delete(&mut a);
+    press(&mut a, Btn::A);
+    press(&mut a, Btn::B);
+    assert!(d.path().join("Games/GBA/Emerald.gba").is_file());
+    assert!(a.carts().any(|c| c.stem == "Emerald"));
+}
+
+#[test]
+fn a_locked_kid_mode_offers_no_delete() {
+    let d = tmp_root_with_carts(&["Emerald", "Fusion"]);
+    write_slot_state(
+        d.path(),
+        &SlotState {
+            clock_set: true,
+            kid_mode: slot_store::KidMode::Shelves,
+            ..SlotState::default()
+        },
+    )
+    .unwrap();
+    let (mut a, _clock) = app_booting_at(d.path(), CLOCK_IS_SET);
+    a.apply(Action::SelectTap);
+    assert!(a
+        .studio()
+        .is_none_or(|s| !s.rows().contains(&slot::studio::Row::Delete)));
+}

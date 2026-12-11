@@ -10,6 +10,7 @@ pub enum Row {
     Color,
     Finish,
     Shape,
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +51,8 @@ pub enum Screen {
         pos: usize,
         start: [u8; 3],
     },
+    /// Asks before the cart's ROM is deleted.
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +61,7 @@ pub enum Effect {
     Fetch,
     Write,
     Apply(LabelKind),
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -71,6 +75,7 @@ pub enum Legend {
     Move,
     Reset,
     Hex,
+    Delete,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +99,8 @@ pub struct Studio {
     writing: bool,
     left_label: usize,
     pub marker_below: bool,
+    /// Whether the cart's ROM may be deleted from here.
+    pub deletable: bool,
 }
 
 fn finish_of(shell: Shell) -> ShellFinish {
@@ -166,6 +173,7 @@ impl Studio {
             text_worn: false,
             wheel: false,
             writing: false,
+            deletable: false,
         }
     }
 
@@ -180,6 +188,9 @@ impl Studio {
         rows.extend([Row::Color, Row::Finish]);
         if matches!(self.cart.platform, Platform::Gb | Platform::Gbc) {
             rows.push(Row::Shape);
+        }
+        if self.deletable {
+            rows.push(Row::Delete);
         }
         rows
     }
@@ -468,6 +479,7 @@ impl Studio {
                 self.screen = Screen::Sheet { at: 0 };
                 return self.wifi.then_some(Effect::Fetch);
             }
+            (Btn::A, Row::Delete) => self.screen = Screen::Delete,
             (Btn::A, Row::Color) => {
                 self.screen = Screen::Chips {
                     target: Target::Shell,
@@ -598,6 +610,7 @@ impl Studio {
         match self.screen {
             Screen::List { row } => return self.press_list(row, btn),
             Screen::Sheet { at } => return self.press_sheet(at, btn),
+            Screen::Delete => return self.press_delete(btn),
             Screen::Chips { target, at } => self.press_chips(target, at, btn),
             Screen::Custom {
                 target,
@@ -702,8 +715,23 @@ impl Studio {
         None
     }
 
+    fn press_delete(&mut self, btn: Btn) -> Option<Effect> {
+        match btn {
+            Btn::A => Some(Effect::Delete),
+            Btn::B => {
+                let row = self.rows().iter().position(|r| *r == Row::Delete);
+                self.screen = Screen::List {
+                    row: row.unwrap_or(0),
+                };
+                None
+            }
+            _ => None,
+        }
+    }
+
     pub fn legends(&self) -> Vec<Legend> {
         match self.screen {
+            Screen::Delete => vec![Legend::Back, Legend::Delete],
             Screen::List { .. } => match self.row() {
                 Some(Row::Finish | Row::Shape) => vec![Legend::Back, Legend::Change],
                 _ => vec![Legend::Back, Legend::Open],

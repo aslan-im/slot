@@ -950,3 +950,34 @@ fn down_from_the_bottom_label_reaches_a_marker_lying_below() {
     s.press(Btn::Right);
     assert_eq!(s.screen, Screen::Sheet { at: 1 });
 }
+
+fn deletable() -> Studio {
+    let mut s = gba();
+    s.deletable = true;
+    s
+}
+
+#[test]
+fn delete_is_offered_last_only_when_deletable() {
+    assert!(!gba().rows().contains(&Row::Delete));
+    assert_eq!(deletable().rows().last(), Some(&Row::Delete));
+}
+
+#[test]
+fn delete_asks_before_it_deletes() {
+    let mut s = deletable();
+    to_row(&mut s, Row::Delete);
+    assert_eq!(s.press(Btn::A), None);
+    assert_eq!(s.screen, Screen::Delete);
+    assert_eq!(s.legends(), vec![Legend::Back, Legend::Delete]);
+    assert_eq!(s.press(Btn::A), Some(Effect::Delete));
+}
+
+#[test]
+fn b_on_the_question_keeps_the_game() {
+    let mut s = deletable();
+    to_row(&mut s, Row::Delete);
+    s.press(Btn::A);
+    assert_eq!(s.press(Btn::B), None);
+    assert_eq!(s.row(), Some(Row::Delete));
+}

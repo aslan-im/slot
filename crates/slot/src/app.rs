@@ -11558,6 +11558,7 @@ impl App {
             self.studio_marker = None;
             use slot_ui::house_label::LabelTag;
             let mut studio = crate::studio::Studio::new(cart, wifi);
+            studio.deletable = !self.kid_locked();
             studio.marker_below =
                 crate::studio_view::marker_rest(self.canvas().w, &studio.cart).deg != 0.0;
             let tag = self.root.as_deref().and_then(|root| {
@@ -12992,6 +12993,26 @@ impl App {
         }
     }
 
+    /// Deletes the ROM of the cart open in the studio, drops the studio's unsaved edits and
+    /// puts the shelf back without it. Its saves, states and label stay on the card.
+    fn delete_studio_cart(&mut self) {
+        self.finish_studio_write(true);
+        let (Some(studio), Some(root)) = (self.studio.take(), self.root.clone()) else {
+            return;
+        };
+        if let Err(e) = crate::server::remove_rom(&root, &studio.cart) {
+            eprintln!("slot: delete: {}: {e}", studio.cart.stem);
+            let mut kept = studio;
+            kept.screen = crate::studio::Screen::List { row: 0 };
+            self.studio = Some(kept);
+            return self.refuse();
+        }
+        self.studio_closing = None;
+        self.studio_scene = None;
+        let _ = std::fs::remove_dir_all(root.join(crate::art::make::STUDIO_CACHE));
+        self.adopt_rescan(scan(&root).unwrap_or_default());
+    }
+
     fn studio_input(&mut self, action: Action) {
         let Action::GbaDown(btn) = action else {
             return;
@@ -13043,6 +13064,7 @@ impl App {
             Some(crate::studio::Effect::Close) => self.studio_closing = Some(now),
             Some(crate::studio::Effect::Fetch) if !self.studio_fetched => self.fetch_studio_art(),
             Some(crate::studio::Effect::Write) => self.studio_writing = Some(now as f64),
+            Some(crate::studio::Effect::Delete) => self.delete_studio_cart(),
             Some(crate::studio::Effect::Apply(kind)) if self.studio_apply(kind) => {
                 self.studio_scene = Some(crate::studio::ApplyScene {
                     chosen: kind,

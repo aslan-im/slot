@@ -190,6 +190,7 @@ fn row_name(row: Row) -> &'static str {
         Row::Color => "Shell Color",
         Row::Finish => "Finish",
         Row::Shape => "Shape",
+        Row::Delete => "Delete Game",
     }
 }
 
@@ -206,7 +207,7 @@ fn row_choice(s: &Studio, row: Row) -> Option<(&'static str, usize)> {
             Outline::Notched => ("Notched", 1),
             Outline::Rounded => ("Rounded", 2),
         }),
-        Row::Label | Row::LabelColor | Row::Color => None,
+        Row::Label | Row::LabelColor | Row::Color | Row::Delete => None,
     }
 }
 
@@ -538,8 +539,48 @@ pub fn view(s: &Studio, canvas_w: f32) -> View {
             pos,
             ..
         } => hex(target, digits, pos, l.edge, right, &mut items),
+        Screen::Delete => delete_prompt(s, l.edge + LIST_INSET, canvas_w - LIST_INSET, &mut items),
     }
     View { items, closed_bar }
+}
+
+/// The question asked before a cart's ROM is deleted, and what stays behind.
+fn delete_prompt(s: &Studio, left: f32, right: f32, out: &mut Vec<Item>) {
+    let mid = (left + right) / 2.0;
+    const LONGEST: usize = 24;
+    let name = match s.cart.title.trim() {
+        "" => s.cart.stem.as_str(),
+        title => title,
+    };
+    let name = match name.chars().count() > LONGEST {
+        true => format!("{}...", name.chars().take(LONGEST - 3).collect::<String>()),
+        false => name.to_string(),
+    };
+    let top = (FOOTER_TOP / 2.0 - 64.0).floor();
+    out.push(text(
+        "Delete Game?",
+        Style::Heading,
+        Align::Center,
+        mid,
+        top,
+        1.0,
+    ));
+    out.push(text(
+        name,
+        Style::Detail,
+        Align::Center,
+        mid,
+        top + 48.0,
+        0.8,
+    ));
+    out.push(text(
+        "Saves and states stay",
+        Style::Detail,
+        Align::Center,
+        mid,
+        top + 88.0,
+        0.6,
+    ));
 }
 
 pub const SLIP_PAD: f32 = 4.0;

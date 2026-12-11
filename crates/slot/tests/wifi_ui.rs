@@ -1,5 +1,6 @@
 mod common;
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use common::{app_booting_at, tmp_root_with_carts, CLOCK_IS_SET};
@@ -532,4 +533,22 @@ fn an_edit_left_behind_network_time_is_dropped() {
     a.apply(Action::GbaDown(Btn::A));
     a.confirm_clock();
     assert_eq!(clock.get(), CLOCK_IS_SET);
+}
+
+#[test]
+fn a_supplicant_stopped_behind_its_back_is_held_again_on_the_shelf() {
+    let _g = serial();
+    let fake = Fake::demo();
+    let running = fake.running.clone();
+    let (_d, mut a, log) = booted(true, fake);
+    settle(&mut a);
+    assert!(a.wifi().held);
+    assert_eq!(count(&log, "start"), 1);
+    running.store(false, Ordering::SeqCst);
+    for _ in 0..12 {
+        let t = a.now();
+        a.tick_ms(t + 1_000);
+    }
+    assert_eq!(count(&log, "start"), 2, "the radio was never held again");
+    assert!(a.wifi().held);
 }

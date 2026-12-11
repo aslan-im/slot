@@ -49,6 +49,8 @@ enum Intent {
 const SCAN_EVERY: Duration = Duration::from_secs(10);
 const STATUS_ATTEMPT: Duration = Duration::from_secs(1);
 const STATUS_IDLE: Duration = Duration::from_secs(3);
+/// Status checks in a row without a supplicant before a hold is let go.
+const GONE_AFTER: u8 = 2;
 
 enum Msg {
     Cmd(Cmd),
@@ -65,6 +67,8 @@ struct Core {
     scans: bool,
     next_scan: Option<Instant>,
     next_status: Option<Instant>,
+    /// Status checks in a row that found no supplicant.
+    gone: u8,
 }
 
 impl Core {
@@ -83,6 +87,7 @@ impl Core {
             scans: false,
             next_scan: None,
             next_status: None,
+            gone: 0,
         }
     }
 
@@ -124,6 +129,7 @@ impl Core {
     fn command(&mut self, cmd: Cmd, now: Instant) {
         match cmd {
             Cmd::Hold => {
+                self.snap.lost = false;
                 self.snap.held = self.backend.start();
                 if !self.snap.held {
                     self.backend.stop();
@@ -221,6 +227,7 @@ impl Core {
     }
 
     fn release(&mut self, block: bool) {
+        self.gone = 0;
         self.end_attempt();
         self.backend.stop();
         if block {
@@ -290,6 +297,18 @@ impl Core {
         }
         if self.next_status.is_some_and(|t| now >= t) {
             self.snap.status = self.backend.status();
+            // The supplicant answers nothing twice running: something else stopped it, such as
+            // a link's teardown as a cart comes out. Let go, so the app holds it afresh.
+            self.gone = match self.snap.status.state {
+                State::Off => self.gone + 1,
+                _ => 0,
+            };
+            if self.gone >= GONE_AFTER {
+                self.release(false);
+                self.snap.lost = true;
+                self.publish();
+                return;
+            }
             if let Some(a) = self.attempt.as_mut() {
                 let temp = self.backend.temp_disabled(a.id);
                 let seen = self

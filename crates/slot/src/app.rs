@@ -11634,7 +11634,13 @@ impl App {
         w.poll(*at + std::time::Duration::from_millis(now.saturating_sub(*from)));
         if self.wifi_held && !w.busy() && !w.snapshot().held {
             self.wifi_held = false;
-            self.wifi_wanted_at = Some(now + WIFI_RETRY_MS);
+            // A connection stopped from outside comes back as soon as it is wanted; a start that
+            // failed waits a minute before it tries again.
+            let wait = match w.snapshot().lost {
+                true => 0,
+                false => WIFI_RETRY_MS,
+            };
+            self.wifi_wanted_at = Some(now + wait);
         }
         if let Phase::QuickMenu { row } = self.phase {
             if row.page() == QuickRow::ROMM && self.update.is_none() && !self.wifi_up() {

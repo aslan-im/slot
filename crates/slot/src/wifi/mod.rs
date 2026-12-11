@@ -86,4 +86,6 @@ pub struct Snapshot {
     pub status: Status,
     pub attempt: Option<(String, Phase)>,
     pub failure: Option<(String, Failure)>,
+    /// The hold was let go because the supplicant stopped from outside, not by a failed start.
+    pub lost: bool,
 }

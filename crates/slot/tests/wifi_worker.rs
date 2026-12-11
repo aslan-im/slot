@@ -423,3 +423,35 @@ fn the_mac_fake_joins_its_saved_network_when_held() {
     w.send(Cmd::Release);
     w.poll(secs(t, 4));
 }
+
+#[test]
+fn a_supplicant_stopped_from_outside_lets_the_hold_go() {
+    let _g = serial();
+    let f = Fake::joined();
+    let running = f.running.clone();
+    let mut w = Wifi::inline(Box::new(f));
+    let t = Instant::now();
+    w.send(Cmd::Hold);
+    w.poll(t);
+    assert!(w.snapshot().held);
+    running.store(false, Ordering::SeqCst);
+    w.poll(secs(t, 3));
+    assert!(w.snapshot().held, "one missed answer let the hold go");
+    settle(&mut w, t, 4, 10);
+    assert!(!w.snapshot().held);
+    assert!(w.snapshot().lost);
+    w.send(Cmd::Hold);
+    w.poll(secs(t, 11));
+    assert!(w.snapshot().held);
+    assert!(!w.snapshot().lost);
+}
+
+#[test]
+fn a_failed_start_is_not_lost() {
+    let _g = serial();
+    let mut w = Wifi::inline(Box::new(Fake::broken()));
+    w.send(Cmd::Hold);
+    w.poll(Instant::now());
+    assert!(!w.snapshot().held);
+    assert!(!w.snapshot().lost);
+}

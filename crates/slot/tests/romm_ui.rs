@@ -631,3 +631,45 @@ fn a_note_shows_in_status_until_cleared() {
     pump(&mut a);
     assert_eq!(a.romm_texts()[3], "Paired");
 }
+
+fn paired_on_card(root: &std::path::Path) {
+    RommConf {
+        server: "romm.local".into(),
+        device_id: Some("d1".into()),
+        token: Some("t1".into()),
+        ..RommConf::default()
+    }
+    .save(root)
+    .unwrap();
+}
+
+#[test]
+fn a_lone_cart_ejects_once_paired_so_romm_can_send_another() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    paired_on_card(d.path());
+    let mut a = common::app_playing_in(d.path(), "Emerald");
+    assert!(!a.single_cart());
+    a.apply(Action::Eject);
+    assert!(
+        matches!(a.phase(), Phase::Ejecting { .. }),
+        "{:?}",
+        a.phase()
+    );
+}
+
+#[test]
+fn a_lone_cart_boots_to_the_shelf_once_paired() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    paired_on_card(d.path());
+    let a = common::boot(d.path());
+    assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
+}
+
+#[test]
+fn a_lone_cart_still_locks_in_without_romm() {
+    let d = tmp_root_with_carts(&["Emerald"]);
+    let mut a = common::app_playing_in(d.path(), "Emerald");
+    assert!(a.single_cart());
+    a.apply(Action::Eject);
+    assert!(matches!(a.phase(), Phase::Playing { .. }));
+}

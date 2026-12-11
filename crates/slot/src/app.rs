@@ -4156,8 +4156,11 @@ impl App {
             .find(|c| c.stem == *stem && self.seated_platform.is_none_or(|p| c.platform == p))
     }
 
+    /// A lone cart plays like a console with one game: it boots straight in and never ejects.
+    /// Not once RomM is paired, as RomM sends games only while no cart is seated, so a lone
+    /// cart would keep the second one from ever landing.
     pub fn single_cart(&self) -> bool {
-        self.carts().count() == 1
+        self.carts().count() == 1 && !(cfg!(feature = "romm") && self.romm.paired())
     }
 
     pub fn set_faces(&mut self, faces: Vec<TexId>) {

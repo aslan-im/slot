@@ -106,13 +106,13 @@ tasks:
   lint:device:
     desc: Clippy the device build, which the host lint never compiles
     cmds:
-      - cargo clippy --keep-going -p slot --no-default-features --features device -- -D warnings
+      - cargo clippy --keep-going -p slot --no-default-features --features device,romm -- -D warnings
 
   lint:nds:
     desc: Clippy the RG DS+ code, host and device, which the other lints never compile
     cmds:
       - cargo clippy --keep-going --workspace --all-targets --features slot/nds -- -D warnings
-      - cargo clippy --keep-going -p slot --no-default-features --features device,nds -- -D warnings
+      - cargo clippy --keep-going -p slot --no-default-features --features device,nds,romm -- -D warnings
 
   tag:
     desc: >-
@@ -657,7 +657,7 @@ tasks:
         vars:
           CMD: >-
             cargo build --profile device --target-dir target-device
-            -p slot --no-default-features --features device
+            -p slot --no-default-features --features device,romm
       - file target-device/device/slot | grep -q aarch64
       - 'echo "built target-device/device/slot"'
 
@@ -668,7 +668,7 @@ tasks:
         vars:
           CMD: >-
             cargo build --profile device --target-dir target-device
-            -p slot --no-default-features --features device,nds
+            -p slot --no-default-features --features device,nds,romm
       - mkdir -p target-device/device-ds
       - cp target-device/device/slot target-device/device-ds/slot
       - file target-device/device-ds/slot | grep -q aarch64

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### RomM
+
+- Save Sync in Settings → Tools → RomM keeps the battery saves of your Game Boy, Game Boy Color and Game Boy Advance games in step with your RomM server. It is off until you turn it on. Save states are not synced.
+- Before a save from RomM replaces yours, slot backs yours up to `Saves/<system>/.romm-backup/`. A save changed on both sides is never settled on its own: Conflicts lets you keep the card's, take RomM's or skip it.
+- Devices paired before this have to pair again so RomM lets them read and write saves.
+- The save sync is ported from [unslot](https://github.com/cloudwithax/unslot) by cloudwithax (GPL-3.0).
+
 ## [1.16.0](https://github.com/slot-cfw/slot/releases/tag/v1.16.0)
 
 - Carts with no label art now get their title handwritten on the plastic in black or white marker.

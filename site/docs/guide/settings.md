@@ -95,6 +95,24 @@ See [The Screen](screen.md) for what Overlay, Scale, Stretch, Frame Blending, Sa
 
 All three need Wi-Fi.
 
+### RomM save sync
+
+Once slot is paired, Tools → RomM has these rows:
+
+| Setting | Choices | Default | Does |
+| --- | --- | --- | --- |
+| Save Sync | On, Off | Off | Keeps the battery saves (`.sav`) of your Game Boy, Game Boy Color and Game Boy Advance games in step with RomM. Save states are not synced |
+| Sync Now | | | Syncs at once, and shows how the last sync went |
+| Conflicts | | | Shows when a save changed both on the card and in RomM since they last matched |
+
+A sync runs when slot starts, when Wi-Fi connects, after you eject a game and from Sync Now, and only while no game is in the slot. It gives up on a server it cannot connect to within 2 seconds. A game's save pairs with RomM's on the `autosave` slot, as Grout uses, and only for games on your card.
+
+Before a save from RomM replaces yours, slot copies yours to `Saves/<system>/.romm-backup/`. If that copy fails, your save is left as it is. Your resume for that game is put aside, so it does not bring the old save back.
+
+slot never settles a conflict on its own. Open Conflicts to see the game and when each save was written, then pick Keep Card Save, Take RomM Save or Skip. A skipped conflict comes back at the next sync.
+
+Save sync needs RomM 5.4.0 or later. A device paired before Save Sync existed has to pair again to be allowed to read and write saves: Sync Now then reads Pair Again.
+
 ## System
 
 | Setting | Choices | Default | Does |

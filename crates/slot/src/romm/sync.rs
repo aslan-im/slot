@@ -1,0 +1,374 @@
+//! Keeps the card's battery saves in step with RomM's.
+//!
+//! Ported from unslot's RomM client (cloudwithax/unslot, `crates/slot/src/romm.rs`: `sync_saves`,
+//! `send_save`, `fetch_save`, `game_of`, `library`, `rfc3339`, `parse_rfc3339`, `md5_hex`),
+//! licensed under the GNU General Public License v3.0. Changed for slot: only `.sav` saves of
+//! Game Boy, Game Boy Color and Game Boy Advance games are synced, never save states; the card's
+//! save is backed up before RomM's replaces it, and is not replaced when that backup fails; and a
+//! save changed on both sides is left alone and handed back as a [`Conflict`] for the player to
+//! settle, where unslot kept the newer one.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use slot_store::{Cart, Core, Platform, StateRing};
+
+use super::api::{ApiError, Game, SaveApi, SaveUpload, SyncAction, PAGE};
+use super::conf::RommConf;
+
+/// The slot a game's save is paired on across devices, as Grout names it, so a save made on a
+/// handheld running Grout and one made here are the same save.
+pub const SLOT: &str = "autosave";
+
+/// Where a save RomM replaced is kept, inside `Saves/<SYS>`.
+pub const BACKUP_DIR: &str = ".romm-backup";
+
+/// The most games whose saves RomM is asked to send down even when the card has none yet.
+const RESTORE_MAX: usize = 500;
+
+pub type Library = HashMap<Platform, Vec<Game>>;
+
+/// What a sync of the saves came to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Synced {
+    pub sent: usize,
+    pub fetched: usize,
+    pub failed: usize,
+    pub conflicts: Vec<Conflict>,
+}
+
+/// A game whose save changed both on the card and in RomM since they last matched.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conflict {
+    pub rom_id: u64,
+    pub save_id: u64,
+    pub platform: Platform,
+    pub stem: String,
+    /// When the card's save was last written, in seconds since 1970.
+    pub local_at: i64,
+    /// When RomM's save was last written, in seconds since 1970, when RomM said.
+    pub server_at: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Choice {
+    KeepLocal,
+    TakeRomm,
+}
+
+/// Why one save could not be synced.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SaveError {
+    Api(ApiError),
+    /// The card's save could not be read, backed up or written.
+    Card(String),
+    /// RomM named no save, or sent an empty one.
+    Empty,
+}
+
+impl From<ApiError> for SaveError {
+    fn from(e: ApiError) -> SaveError {
+        SaveError::Api(e)
+    }
+}
+
+/// Whether a system keeps its saves as a `.sav` slot writes, which is what the sync handles.
+pub fn saves_here(platform: Platform) -> bool {
+    matches!(platform, Platform::Gb | Platform::Gbc | Platform::Gba)
+}
+
+/// The whole library, by system, a page of [`PAGE`] games at a time.
+pub fn library(api: &dyn SaveApi) -> Result<Library, ApiError> {
+    let mut all: Library = HashMap::new();
+    for shelf in api.platforms()? {
+        let games = all.entry(shelf.platform).or_default();
+        let mut seen = 0;
+        loop {
+            let page = api.roms(&shelf, seen)?;
+            let got = page.games.len();
+            seen += got;
+            games.extend(page.games);
+            if got == 0 || got < PAGE || seen >= page.total {
+                break;
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// The library's game a cart on the card is, matched by system and then by file name, or by
+/// name without its extension.
+pub fn game_of<'a>(library: &'a Library, cart: &Cart) -> Option<&'a Game> {
+    let file = cart.rom.file_name().and_then(|f| f.to_str()).unwrap_or("");
+    let games = library.get(&cart.platform)?;
+    games
+        .iter()
+        .find(|g| g.fs_name == file)
+        .or_else(|| games.iter().find(|g| g.fs_name_no_ext == cart.stem))
+}
+
+/// A game on the card with its save, as the sync knows it.
+struct Kept {
+    rom_id: u64,
+    platform: Platform,
+    stem: String,
+    core: Core,
+    sav: Option<Vec<u8>>,
+    at: i64,
+}
+
+impl Kept {
+    fn file_name(&self) -> String {
+        format!("{}.sav", self.stem)
+    }
+}
+
+/// Keeps the card's saves in step with RomM's. RomM says which way each goes; a save changed on
+/// both sides is left as it is on both and handed back in [`Synced::conflicts`].
+pub fn sync_saves(
+    api: &dyn SaveApi,
+    conf: &RommConf,
+    root: &Path,
+    gb_core: Core,
+) -> Result<Synced, ApiError> {
+    let library = library(api)?;
+    let carts = slot_store::scan(root).map_err(|_| ApiError::Write("scan".into()))?;
+    let mut kept: Vec<Kept> = Vec::new();
+    for cart in carts.into_iter().filter(|c| saves_here(c.platform)) {
+        let Some(rom_id) = game_of(&library, &cart).map(|g| g.id) else {
+            continue;
+        };
+        if kept.iter().any(|k| k.rom_id == rom_id) {
+            continue;
+        }
+        let Ok(sav) = crate::persist::read_sav(root, cart.platform, &cart.stem) else {
+            continue;
+        };
+        kept.push(Kept {
+            rom_id,
+            core: slot_store::core_for_platform(root, &cart.stem, cart.platform, gb_core),
+            at: written_at(root, cart.platform, &cart.stem),
+            platform: cart.platform,
+            stem: cart.stem,
+            sav,
+        });
+    }
+    let saves: Vec<serde_json::Value> = kept
+        .iter()
+        .filter_map(|k| {
+            let sav = k.sav.as_ref()?;
+            Some(serde_json::json!({
+                "rom_id": k.rom_id,
+                "file_name": k.file_name(),
+                "slot": SLOT,
+                "emulator": k.core.as_str(),
+                "content_hash": md5_hex(sav),
+                "updated_at": rfc3339(k.at),
+                "file_size_bytes": sav.len(),
+            }))
+        })
+        .collect();
+    let mut ask = serde_json::json!({
+        "device_id": conf.device_id.as_deref().unwrap_or_default(),
+        "saves": saves,
+    });
+    if kept.len() <= RESTORE_MAX {
+        ask["rom_ids"] = kept.iter().map(|k| k.rom_id).collect();
+        ask["restore_unlisted"] = true.into();
+    }
+    let negotiated = api.negotiate(&ask)?;
+    let session = negotiated.session;
+    let mut synced = Synced::default();
+    for op in negotiated.ops {
+        let Some(k) = kept.iter().find(|k| k.rom_id == op.rom_id) else {
+            continue;
+        };
+        let done = match op.action {
+            SyncAction::Upload => send_save(api, k, session, false).map(|()| synced.sent += 1),
+            SyncAction::Download => {
+                fetch_save(api, root, k, op.save_id).map(|()| synced.fetched += 1)
+            }
+            SyncAction::Conflict => {
+                match (op.save_id, &k.sav) {
+                    (Some(save_id), Some(_)) => synced.conflicts.push(Conflict {
+                        rom_id: k.rom_id,
+                        save_id,
+                        platform: k.platform,
+                        stem: k.stem.clone(),
+                        local_at: k.at,
+                        server_at: op.server_updated_at.as_deref().and_then(parse_rfc3339),
+                    }),
+                    _ => synced.failed += 1,
+                }
+                continue;
+            }
+        };
+        if let Err(e) = done {
+            eprintln!("slot: romm: sync: {}: {e:?}", k.stem);
+            synced.failed += 1;
+        }
+    }
+    if let Some(id) = session {
+        if let Err(e) = api.complete(id, synced.sent + synced.fetched, synced.failed) {
+            eprintln!("slot: romm: sync: complete: {e:?}");
+        }
+    }
+    Ok(synced)
+}
+
+/// Settles a conflict as the player chose: the card's save goes over RomM's, or RomM's over the
+/// card's once the card's is backed up.
+pub fn resolve(
+    api: &dyn SaveApi,
+    root: &Path,
+    gb_core: Core,
+    conflict: &Conflict,
+    choice: Choice,
+) -> Result<(), SaveError> {
+    let (platform, stem) = (conflict.platform, conflict.stem.as_str());
+    let sav = crate::persist::read_sav(root, platform, stem)
+        .map_err(|e| SaveError::Card(e.to_string()))?;
+    let k = Kept {
+        rom_id: conflict.rom_id,
+        platform,
+        stem: stem.to_string(),
+        core: slot_store::core_for_platform(root, stem, platform, gb_core),
+        sav,
+        at: written_at(root, platform, stem),
+    };
+    match choice {
+        Choice::KeepLocal => send_save(api, &k, None, true),
+        Choice::TakeRomm => fetch_save(api, root, &k, Some(conflict.save_id)),
+    }
+}
+
+/// Sends a game's save to RomM, into the slot Grout uses.
+fn send_save(
+    api: &dyn SaveApi,
+    k: &Kept,
+    session: Option<u64>,
+    overwrite: bool,
+) -> Result<(), SaveError> {
+    let sav = k.sav.as_deref().ok_or(SaveError::Empty)?;
+    let hash = md5_hex(sav);
+    let to = SaveUpload {
+        rom_id: k.rom_id,
+        emulator: k.core.as_str(),
+        content_hash: &hash,
+        slot: Some(SLOT),
+        session,
+        overwrite,
+    };
+    Ok(api.upload_save(&to, &k.file_name(), sav)?)
+}
+
+/// Puts RomM's save for a game on the card, once the card's own is backed up. A resume made
+/// before carries the old save and would put it back once loaded, so it is moved aside where
+/// the player can still pick it.
+fn fetch_save(
+    api: &dyn SaveApi,
+    root: &Path,
+    k: &Kept,
+    save_id: Option<u64>,
+) -> Result<(), SaveError> {
+    let id = save_id.ok_or(SaveError::Empty)?;
+    let bytes = api.save_content(id)?;
+    if bytes.is_empty() {
+        return Err(SaveError::Empty);
+    }
+    let (platform, stem) = (k.platform, k.stem.as_str());
+    let stamp = slot_store::stamp_now();
+    backup(root, platform, stem, &stamp).map_err(|e| SaveError::Card(e.to_string()))?;
+    crate::persist::write_sav(root, platform, stem, &bytes)
+        .map_err(|e| SaveError::Card(e.to_string()))?;
+    for core in Core::ALL.into_iter().filter(|c| c.runs(platform)) {
+        StateRing::new(root, platform, core, stem)
+            .retire_resume(&stamp)
+            .map_err(|e| SaveError::Card(e.to_string()))?;
+    }
+    Ok(api.downloaded(id, &md5_hex(&bytes))?)
+}
+
+/// Copies the card's save for a game into `Saves/<SYS>/.romm-backup/<stem>.<stamp>.<ext>`, and
+/// answers where. A game with no save on the card needs none.
+pub fn backup(
+    root: &Path,
+    platform: Platform,
+    stem: &str,
+    stamp: &str,
+) -> std::io::Result<Option<PathBuf>> {
+    let dir = crate::root::saves_dir(root).join(platform.dir_name());
+    let Some((from, ext)) = ["sav", "srm"]
+        .into_iter()
+        .map(|ext| (dir.join(format!("{stem}.{ext}")), ext))
+        .find(|(p, _)| p.is_file())
+    else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(&from)?;
+    let into = dir.join(BACKUP_DIR);
+    std::fs::create_dir_all(&into)?;
+    let first = into.join(format!("{stem}.{stamp}.{ext}"));
+    let to = match first.exists() {
+        false => first,
+        true => (2u32..)
+            .map(|n| into.join(format!("{stem}.{stamp}-{n}.{ext}")))
+            .find(|p| !p.exists())
+            .unwrap_or(first),
+    };
+    slot_store::atomic_write(&to, &bytes)?;
+    if std::fs::read(&to)? != bytes {
+        return Err(std::io::Error::other("backup reads back changed"));
+    }
+    Ok(Some(to))
+}
+
+/// When a game's save was last written, in seconds since 1970, or 0 when it has none.
+fn written_at(root: &Path, platform: Platform, stem: &str) -> i64 {
+    let dir = crate::root::saves_dir(root).join(platform.dir_name());
+    ["sav", "srm"]
+        .into_iter()
+        .find_map(|ext| std::fs::metadata(dir.join(format!("{stem}.{ext}"))).ok())
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A time as RomM writes one, in UTC.
+pub fn rfc3339(secs: i64) -> String {
+    let (y, m, d) = slot_store::civil_from_days(secs.div_euclid(86_400));
+    let rem = secs.rem_euclid(86_400);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem / 60 % 60,
+        rem % 60
+    )
+}
+
+/// A time RomM wrote, as seconds since 1970: its offset is taken off, its fraction left off.
+pub fn parse_rfc3339(s: &str) -> Option<i64> {
+    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let days = slot_store::days_from_civil(num(0..4)?, num(5..7)?, num(8..10)?);
+    let secs = days * 86_400 + num(11..13)? * 3600 + num(14..16)? * 60 + num(17..19)?;
+    let rest = s
+        .get(19..)?
+        .trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let offset = match rest.as_bytes().first() {
+        Some(sign @ (b'+' | b'-')) => {
+            let hm = rest.get(1..)?.replace(':', "");
+            let at =
+                hm.get(0..2)?.parse::<i64>().ok()? * 3600 + hm.get(2..4)?.parse::<i64>().ok()? * 60;
+            match sign {
+                b'+' => at,
+                _ => -at,
+            }
+        }
+        _ => 0,
+    };
+    Some(secs - offset)
+}
+
+pub fn md5_hex(bytes: &[u8]) -> String {
+    format!("{:x}", md5::compute(bytes))
+}

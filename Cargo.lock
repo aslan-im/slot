@@ -2510,6 +2510,7 @@ dependencies = [
  "libc",
  "libloading",
  "lz4_flex",
+ "md5",
  "png 0.17.16",
  "qrcode",
  "rqrr",

@@ -5,12 +5,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use slot_store::Platform;
+
 use super::conf::RommConf;
 use crate::update::CONNECT_TIMEOUT;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const CHUNK: usize = 64 * 1024;
-const SCOPES: [&str; 3] = ["devices.read", "devices.write", "roms.read"];
+const SCOPES: [&str; 6] = [
+    "devices.read",
+    "devices.write",
+    "roms.read",
+    "platforms.read",
+    "assets.read",
+    "assets.write",
+];
+/// A save sync gives up on a server that does not answer this fast, so a game is never kept
+/// waiting on one that is off.
+pub const SYNC_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How many games one page of the library holds.
+pub const PAGE: usize = 500;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pending {
@@ -110,6 +124,191 @@ pub trait Api: Send {
     ) -> Result<(), ApiError>;
     fn report(&self, id: &str, outcome: &Outcome) -> Result<(), ApiError>;
     fn delete_device(&self) -> Result<(), ApiError>;
+}
+
+/// A system in the RomM library that slot keeps saves for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shelf {
+    pub id: u64,
+    pub platform: Platform,
+}
+
+/// One game in the RomM library.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Game {
+    pub id: u64,
+    pub platform: Platform,
+    pub fs_name: String,
+    pub fs_name_no_ext: String,
+}
+
+/// One page of a system's games, and how many it has in all.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Page {
+    pub games: Vec<Game>,
+    pub total: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SyncAction {
+    Upload,
+    Download,
+    Conflict,
+}
+
+/// What RomM asks of the device for one game's save.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SyncOp {
+    pub action: SyncAction,
+    pub rom_id: u64,
+    pub save_id: Option<u64>,
+    pub server_updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Negotiated {
+    pub session: Option<u64>,
+    pub ops: Vec<SyncOp>,
+}
+
+/// Where a save goes when it is sent to RomM.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SaveUpload<'a> {
+    pub rom_id: u64,
+    pub emulator: &'a str,
+    pub content_hash: &'a str,
+    pub slot: Option<&'a str>,
+    pub session: Option<u64>,
+    pub overwrite: bool,
+}
+
+/// RomM's side of a save sync.
+pub trait SaveApi: Send {
+    fn platforms(&self) -> Result<Vec<Shelf>, ApiError>;
+    fn roms(&self, shelf: &Shelf, offset: usize) -> Result<Page, ApiError>;
+    fn negotiate(&self, body: &serde_json::Value) -> Result<Negotiated, ApiError>;
+    fn upload_save(&self, to: &SaveUpload, file_name: &str, bytes: &[u8]) -> Result<(), ApiError>;
+    fn save_content(&self, save_id: u64) -> Result<Vec<u8>, ApiError>;
+    fn downloaded(&self, save_id: u64, content_hash: &str) -> Result<(), ApiError>;
+    fn complete(&self, session: u64, done: usize, failed: usize) -> Result<(), ApiError>;
+}
+
+/// The system a RomM platform is, by its slug or its folder's. Only the systems whose saves are
+/// a `.sav` slot writes itself.
+pub fn platform_for(slug: &str, fs_slug: &str) -> Option<Platform> {
+    let named = |s: &str| match s.to_ascii_lowercase().as_str() {
+        "gb" => Some(Platform::Gb),
+        "gbc" => Some(Platform::Gbc),
+        "gba" => Some(Platform::Gba),
+        _ => None,
+    };
+    named(slug).or_else(|| named(fs_slug))
+}
+
+pub fn parse_platforms(json: &str) -> Result<Vec<Shelf>, ApiError> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| ApiError::Server(200))?;
+    let list = v.as_array().ok_or(ApiError::Server(200))?;
+    Ok(list
+        .iter()
+        .filter_map(|p| {
+            let s = |k: &str| p[k].as_str().unwrap_or_default();
+            Some(Shelf {
+                id: p["id"].as_u64()?,
+                platform: platform_for(s("slug"), s("fs_slug"))?,
+            })
+        })
+        .collect())
+}
+
+pub fn parse_roms(json: &str, platform: Platform) -> Result<Page, ApiError> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| ApiError::Server(200))?;
+    let items = v["items"].as_array().ok_or(ApiError::Server(200))?;
+    Ok(Page {
+        games: items
+            .iter()
+            .filter_map(|r| {
+                let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+                Some(Game {
+                    id: r["id"].as_u64()?,
+                    platform,
+                    fs_name: Some(s("fs_name")).filter(|n| !n.is_empty())?,
+                    fs_name_no_ext: s("fs_name_no_ext"),
+                })
+            })
+            .collect(),
+        total: v["total"].as_u64().unwrap_or(0) as usize,
+    })
+}
+
+pub fn parse_negotiated(json: &str) -> Result<Negotiated, ApiError> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| ApiError::Server(200))?;
+    Ok(Negotiated {
+        session: v["session_id"].as_u64(),
+        ops: v["operations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|op| {
+                Some(SyncOp {
+                    action: match op["action"].as_str()? {
+                        "upload" => SyncAction::Upload,
+                        "download" => SyncAction::Download,
+                        "conflict" => SyncAction::Conflict,
+                        _ => return None,
+                    },
+                    rom_id: op["rom_id"].as_u64()?,
+                    save_id: op["save_id"].as_u64(),
+                    server_updated_at: op["server_updated_at"].as_str().map(str::to_string),
+                })
+            })
+            .collect(),
+    })
+}
+
+pub fn roms_path(platform_id: u64, offset: usize) -> String {
+    format!(
+        "/api/roms?platform_ids={platform_id}&limit={PAGE}&offset={offset}\
+         &order_by=name&order_dir=asc&with_char_index=false&with_filter_values=false"
+    )
+}
+
+pub fn upload_path(to: &SaveUpload, device_id: &str) -> String {
+    let mut path = format!(
+        "/api/saves?rom_id={}&emulator={}&device_id={}&content_hash={}",
+        to.rom_id,
+        percent_encode(to.emulator),
+        percent_encode(device_id),
+        percent_encode(to.content_hash),
+    );
+    if let Some(slot) = to.slot {
+        path.push_str(&format!("&slot={}", percent_encode(slot)));
+    }
+    if let Some(id) = to.session {
+        path.push_str(&format!("&session_id={id}"));
+    }
+    if to.overwrite {
+        path.push_str("&overwrite=true");
+    }
+    path
+}
+
+/// A `multipart/form-data` body holding one file, as `field`, named `file_name`.
+pub fn multipart(boundary: &str, field: &str, file_name: &str, bytes: &[u8]) -> Vec<u8> {
+    let name = file_name.replace(['"', '\r', '\n'], "_");
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\n\
+         Content-Type: application/octet-stream\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+/// A boundary no save holds: one made from the save's own hash cannot be inside it by chance
+/// more often than a hash collides.
+pub fn boundary_for(content_hash: &str) -> String {
+    format!("slot-save-{content_hash}")
 }
 
 pub fn version_ok(version: &str) -> bool {
@@ -292,8 +491,18 @@ struct HttpApi {
 }
 
 pub fn http_api(conf: &RommConf) -> Box<dyn Api> {
+    Box::new(HttpApi::new(conf, CONNECT_TIMEOUT))
+}
+
+/// RomM for a save sync, which gives up on a server that does not answer within
+/// [`SYNC_CONNECT_TIMEOUT`].
+pub fn sync_api(conf: &RommConf) -> Box<dyn SaveApi> {
+    Box::new(HttpApi::new(conf, SYNC_CONNECT_TIMEOUT))
+}
+
+fn agent(conf: &RommConf, connect: Duration) -> ureq::Agent {
     let mut builder = ureq::Agent::config_builder()
-        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_connect(Some(connect))
         .timeout_per_read(Some(READ_TIMEOUT))
         .http_status_as_error(false)
         .redirect_auth_headers(ureq::config::RedirectAuthHeaders::SameHost)
@@ -308,17 +517,21 @@ pub fn http_api(conf: &RommConf) -> Box<dyn Api> {
                 .build(),
         );
     }
-    Box::new(HttpApi {
-        agent: builder.build().into(),
-        origin: conf.origin(),
-        device_id: conf.device_id.clone(),
-        token: conf.token.clone(),
-    })
+    builder.build().into()
 }
 
 type Reply = ureq::http::Response<ureq::Body>;
 
 impl HttpApi {
+    fn new(conf: &RommConf, connect: Duration) -> HttpApi {
+        HttpApi {
+            agent: agent(conf, connect),
+            origin: conf.origin(),
+            device_id: conf.device_id.clone(),
+            token: conf.token.clone(),
+        }
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.origin, path)
     }
@@ -395,6 +608,18 @@ impl HttpApi {
         reply.map_err(|_| ApiError::Offline)
     }
 }
+
+fn bytes(mut reply: Reply) -> Result<Vec<u8>, ApiError> {
+    reply
+        .body_mut()
+        .with_config()
+        .limit(MAX_SAVE)
+        .read_to_vec()
+        .map_err(|_| ApiError::Offline)
+}
+
+/// The most a save fetched from RomM may hold. A GBA save is 128 KiB at most.
+const MAX_SAVE: u64 = 4 * 1024 * 1024;
 
 fn ok(reply: Reply) -> Result<Reply, ApiError> {
     match reply.status().as_u16() {
@@ -505,5 +730,71 @@ impl Api for HttpApi {
     fn delete_device(&self) -> Result<(), ApiError> {
         let path = format!("/api/devices/{}", self.device()?);
         ok(self.bodyless("DELETE", &path)?).map(|_| ())
+    }
+}
+
+impl SaveApi for HttpApi {
+    fn platforms(&self) -> Result<Vec<Shelf>, ApiError> {
+        parse_platforms(&text(ok(self.get("/api/platforms")?)?)?)
+    }
+
+    fn roms(&self, shelf: &Shelf, offset: usize) -> Result<Page, ApiError> {
+        parse_roms(
+            &text(ok(self.get(&roms_path(shelf.id, offset))?)?)?,
+            shelf.platform,
+        )
+    }
+
+    fn negotiate(&self, body: &serde_json::Value) -> Result<Negotiated, ApiError> {
+        let reply = self.with_json(
+            "POST",
+            "/api/sync/negotiate",
+            self.token.as_deref(),
+            body.to_string(),
+        )?;
+        parse_negotiated(&text(ok(reply)?)?)
+    }
+
+    fn upload_save(&self, to: &SaveUpload, file_name: &str, bytes: &[u8]) -> Result<(), ApiError> {
+        let boundary = boundary_for(to.content_hash);
+        let mut req = self
+            .agent
+            .post(self.url(&upload_path(to, self.device()?)))
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            );
+        if let Some(h) = self.auth(self.token.as_deref()) {
+            req = req.header("Authorization", h);
+        }
+        let reply = req
+            .send(multipart(&boundary, "saveFile", file_name, bytes))
+            .map_err(|_| ApiError::Offline)?;
+        ok(reply).map(|_| ())
+    }
+
+    fn save_content(&self, save_id: u64) -> Result<Vec<u8>, ApiError> {
+        let path = format!(
+            "/api/saves/{save_id}/content?device_id={}&optimistic=false",
+            percent_encode(self.device()?)
+        );
+        bytes(ok(self.get(&path)?)?)
+    }
+
+    fn downloaded(&self, save_id: u64, content_hash: &str) -> Result<(), ApiError> {
+        let body = serde_json::json!({"device_id": self.device()?, "content_hash": content_hash})
+            .to_string();
+        let path = format!("/api/saves/{save_id}/downloaded");
+        ok(self.with_json("POST", &path, self.token.as_deref(), body)?).map(|_| ())
+    }
+
+    fn complete(&self, session: u64, done: usize, failed: usize) -> Result<(), ApiError> {
+        let body = serde_json::json!({
+            "operations_completed": done,
+            "operations_failed": failed,
+        })
+        .to_string();
+        let path = format!("/api/sync/sessions/{session}/complete");
+        ok(self.with_json("POST", &path, self.token.as_deref(), body)?).map(|_| ())
     }
 }

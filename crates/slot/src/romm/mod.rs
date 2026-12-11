@@ -7,7 +7,8 @@ pub mod qr;
 pub mod socket;
 
 pub use api::{
-    http_api, version_ok, Api, ApiError, Cancel, Install, Outcome, Pending, Poll, RomFile, RomInfo,
+    http_api, sync_api, version_ok, Api, ApiError, Cancel, Game, Install, Negotiated, Outcome,
+    Page, Pending, Poll, RomFile, RomInfo, SaveApi, SaveUpload, Shelf, SyncAction, SyncOp,
 };
 pub use conf::{Protocol, RommConf, ROMM_CONF};
 pub use gifts::{Gifts, GIFTS};

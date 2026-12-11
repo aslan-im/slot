@@ -13,6 +13,7 @@ fn full() -> RommConf {
         client_id: "abc123".into(),
         device_id: Some("dev-1".into()),
         token: Some("rmm_secret".into()),
+        saves: true,
     }
 }
 
@@ -107,4 +108,47 @@ fn client_id_stays_stable_once_written() {
     edited.save(dir.path()).unwrap();
     assert_eq!(RommConf::load(dir.path()).client_id, first);
     assert!(dir.path().join(ROMM_CONF).exists());
+}
+
+#[test]
+fn saves_are_off_unless_the_file_says_romm() {
+    let dir = root();
+    let path = dir.path().join(ROMM_CONF);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for (line, on) in [
+        ("", false),
+        ("saves=off\n", false),
+        ("saves=yes\n", false),
+        ("saves=romm\n", true),
+        ("saves = romm\n", true),
+    ] {
+        std::fs::write(&path, format!("server=romm.local\n{line}")).unwrap();
+        assert_eq!(RommConf::load(dir.path()).saves, on, "{line:?}");
+    }
+}
+
+#[test]
+fn saves_are_written_as_romm_or_off() {
+    let dir = root();
+    let mut conf = full();
+    conf.save(dir.path()).unwrap();
+    let text = std::fs::read_to_string(dir.path().join(ROMM_CONF)).unwrap();
+    assert!(text.lines().any(|l| l == "saves=romm"), "{text}");
+    conf.saves = false;
+    conf.save(dir.path()).unwrap();
+    let text = std::fs::read_to_string(dir.path().join(ROMM_CONF)).unwrap();
+    assert!(text.lines().any(|l| l == "saves=off"), "{text}");
+}
+
+#[test]
+fn saves_sync_only_once_paired() {
+    let mut conf = full();
+    assert!(conf.syncs_saves());
+    conf.unpair();
+    assert!(!conf.syncs_saves());
+    let conf = RommConf {
+        saves: false,
+        ..full()
+    };
+    assert!(!conf.syncs_saves());
 }

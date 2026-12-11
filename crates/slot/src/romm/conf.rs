@@ -29,6 +29,8 @@ pub struct RommConf {
     pub client_id: String,
     pub device_id: Option<String>,
     pub token: Option<String>,
+    /// Whether battery saves are kept in step with RomM's (`saves=romm`), off unless set.
+    pub saves: bool,
 }
 
 impl RommConf {
@@ -81,6 +83,11 @@ impl RommConf {
         self.device_id.is_some() && self.token.is_some()
     }
 
+    /// Whether a save sync can run: saves are on and the device is paired.
+    pub fn syncs_saves(&self) -> bool {
+        self.saves && self.paired()
+    }
+
     pub fn unpair(&mut self) {
         self.device_id = None;
         self.token = None;
@@ -107,6 +114,7 @@ fn parse(text: &str) -> RommConf {
             "client_id" => conf.client_id = value.to_string(),
             "device_id" => conf.device_id = some(value),
             "token" => conf.token = some(value),
+            "saves" => conf.saves = value == "romm",
             _ => {}
         }
     }
@@ -135,6 +143,11 @@ fn render(conf: &RommConf) -> String {
     if let Some(token) = &conf.token {
         out.push_str(&format!("token={token}\n"));
     }
+    let saves = match conf.saves {
+        true => "romm",
+        false => "off",
+    };
+    out.push_str(&format!("saves={saves}\n"));
     out
 }
 

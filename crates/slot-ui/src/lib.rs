@@ -137,7 +137,7 @@ pub use quick_menu::{
     quick_row_top, quick_row_top_at, quick_scroll, quick_value_face, quick_warning_value_face,
     quick_window, repair_legends, small_prompt_legends, studio_legend, update_legends,
     visible_rows, CheatPage, MenuGround, QuickMenu, QuickMenuFaces, QuickRow, QuickScroll,
-    QuickValue, StudioGlyph, QUICK_EDGE, QUICK_LABEL_X, QUICK_PITCH, QUICK_VISIBLE,
+    QuickValue, StudioGlyph, QUICK_EDGE, QUICK_LABEL_X, QUICK_PITCH, QUICK_VISIBLE, ROMM_TEXTS,
 };
 pub use rebuild::{headline_face, rebuild_count_face, rebuild_title_face, RebuildScreen};
 pub use receipt::{receipt_blank, receipt_face, ReceiptText};

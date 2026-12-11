@@ -124,12 +124,14 @@ impl Kept {
 }
 
 /// Keeps the card's saves in step with RomM's. RomM says which way each goes; a save changed on
-/// both sides is left as it is on both and handed back in [`Synced::conflicts`].
+/// both sides is left as it is on both and handed back in [`Synced::conflicts`]. `stop` is asked
+/// before each save, so a game put in the slot meanwhile is not raced.
 pub fn sync_saves(
     api: &dyn SaveApi,
     conf: &RommConf,
     root: &Path,
     gb_core: Core,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Synced, ApiError> {
     let library = library(api)?;
     let carts = slot_store::scan(root).map_err(|_| ApiError::Write("scan".into()))?;
@@ -180,6 +182,9 @@ pub fn sync_saves(
     let session = negotiated.session;
     let mut synced = Synced::default();
     for op in negotiated.ops {
+        if stop() {
+            break;
+        }
         let Some(k) = kept.iter().find(|k| k.rom_id == op.rom_id) else {
             continue;
         };

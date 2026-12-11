@@ -226,6 +226,11 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::RommPort,
             QuickRow::RommPair,
             QuickRow::RommDisconnect,
+            QuickRow::RommSyncNow,
+            QuickRow::RommConflicts,
+            QuickRow::RommKeepLocal,
+            QuickRow::RommTakeRomm,
+            QuickRow::RommSkip,
             QuickRow::System
         ]
     );
@@ -238,6 +243,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
         &QuickRow::SYSTEM[..],
         &QuickRow::NETWORK[..],
         &QuickRow::ROMM[..],
+        &QuickRow::ROMM_CONFLICT[..],
         &QuickRow::PLAY[..],
         &QuickRow::SETTINGS[..],
         &QuickRow::PLAY_SCREEN[..],

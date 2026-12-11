@@ -80,7 +80,7 @@ pub struct Frontend {
     print_stage_asked: bool,
     quick_clock: QuickClock,
     quick_network: QuickClock,
-    quick_romm: [QuickClock; 4],
+    quick_romm: [QuickClock; slot_ui::ROMM_TEXTS],
     quick_kid_shelf: QuickClock,
     quick_nickname: QuickClock,
     invite: InviteSync,
@@ -2787,7 +2787,11 @@ fn sync_invite(app: &mut App, compositor: &mut Compositor, state: &mut InviteSyn
     state.shown = Some(key);
 }
 
-fn sync_quick_romm(app: &mut App, compositor: &mut Compositor, state: &mut [QuickClock; 4]) {
+fn sync_quick_romm(
+    app: &mut App,
+    compositor: &mut Compositor,
+    state: &mut [QuickClock; slot_ui::ROMM_TEXTS],
+) {
     if app.quick_menu().is_none() {
         return;
     }
@@ -2795,7 +2799,7 @@ fn sync_quick_romm(app: &mut App, compositor: &mut Compositor, state: &mut [Quic
     if texts.iter().zip(state.iter()).all(|(t, s)| *t == s.shown) {
         return;
     }
-    let mut faces = [None; 4];
+    let mut faces = [None; slot_ui::ROMM_TEXTS];
     for ((text, slot), face) in texts
         .into_iter()
         .zip(state.iter_mut())

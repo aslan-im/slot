@@ -5,12 +5,13 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use slot_store::{scan, Cart, Platform};
+use slot_store::{scan, Cart, Core, Platform};
 
-use super::api::{version_ok, Api, ApiError, Cancel, Install, Outcome, Pending, Poll};
+use super::api::{version_ok, Api, ApiError, Cancel, Install, Outcome, Pending, Poll, SaveApi};
 use super::conf::RommConf;
 use super::install::{free_space, install, Finished, Stopped};
 use super::socket::{dial, Push, Source};
+use super::sync::{resolve, sync_saves, Choice, Conflict, Synced};
 use crate::art::jobs::{fetch_one, load_art_index};
 use crate::update;
 
@@ -31,6 +32,18 @@ pub enum RommJob {
     Claim,
     Stop,
     Disconnect(RommConf),
+    /// Keeps the card's saves in step with RomM's, in the background.
+    Sync {
+        conf: RommConf,
+        gb_core: Core,
+    },
+    /// Settles one save conflict as the player chose.
+    Resolve {
+        conf: RommConf,
+        gb_core: Core,
+        conflict: Conflict,
+        choice: Choice,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +74,13 @@ pub enum RommEvent {
     Note(String),
     NoteCleared,
     Online(bool),
+    SyncStarted,
+    Synced(Synced),
+    SyncFailed(ApiError),
+    Resolved {
+        conflict: Conflict,
+        done: bool,
+    },
 }
 
 pub trait RommJobs: Send {
@@ -88,6 +108,8 @@ pub type MakeApi = Box<dyn Fn(&RommConf) -> Box<dyn Api> + Send>;
 pub type Label = fn(&Path, &Cart) -> bool;
 
 pub type Dial = Arc<dyn Fn(&RommConf) -> Result<Box<dyn Source>, ApiError> + Send + Sync>;
+
+pub type MakeSaveApi = Arc<dyn Fn(&RommConf) -> Box<dyn SaveApi> + Send + Sync>;
 
 struct Active {
     id: String,
@@ -167,6 +189,8 @@ pub struct Runner {
     root: PathBuf,
     label: Label,
     dial: Dial,
+    saves: MakeSaveApi,
+    sync_stop: Arc<AtomicBool>,
     link: Option<Link>,
     active: Option<Active>,
     tries: HashMap<String, u8>,
@@ -183,6 +207,8 @@ impl Runner {
             root,
             label,
             dial: Arc::new(|_| Err(ApiError::Offline)),
+            saves: Arc::new(super::api::sync_api),
+            sync_stop: Arc::default(),
             link: None,
             active: None,
             tries: HashMap::new(),
@@ -195,6 +221,11 @@ impl Runner {
 
     pub fn with_dial(mut self, dial: Dial) -> Runner {
         self.dial = dial;
+        self
+    }
+
+    pub fn with_saves(mut self, saves: MakeSaveApi) -> Runner {
+        self.saves = saves;
         self
     }
 
@@ -462,6 +493,7 @@ enum Work {
     Job(RommJob),
     Ran(String, Result<Finished, Stopped>),
     Feed(u64, Feed),
+    SavesDone,
 }
 
 enum Feed {
@@ -538,12 +570,17 @@ struct Queue {
     jobs: Sender<Work>,
     events: Receiver<RommEvent>,
     halt: Arc<AtomicBool>,
+    sync_stop: Arc<AtomicBool>,
 }
 
 impl RommJobs for Queue {
     fn ask(&mut self, job: RommJob) {
         if matches!(job, RommJob::Stop | RommJob::Disconnect(_)) {
             self.halt.store(true, Ordering::SeqCst);
+            self.sync_stop.store(true, Ordering::SeqCst);
+        }
+        if matches!(job, RommJob::Sync { .. } | RommJob::Resolve { .. }) {
+            self.sync_stop.store(false, Ordering::SeqCst);
         }
         let _ = self.jobs.send(Work::Job(job));
     }
@@ -571,8 +608,69 @@ pub fn spawn(mut runner: Runner) -> Box<dyn RommJobs> {
     let back = jobs.clone();
     let halt: Arc<AtomicBool> = Arc::default();
     runner.halt = halt.clone();
+    let sync_stop = runner.sync_stop.clone();
     std::thread::spawn(move || work(runner, back, rx, tx));
-    Box::new(Queue { jobs, events, halt })
+    Box::new(Queue {
+        jobs,
+        events,
+        halt,
+        sync_stop,
+    })
+}
+
+/// Runs a save sync or a conflict's settling on its own thread, so claims and pairing go on.
+fn saves_job(runner: &Runner, job: RommJob, back: Sender<Work>, tx: Sender<RommEvent>) {
+    let (saves, root, stop) = (
+        runner.saves.clone(),
+        runner.root.clone(),
+        runner.sync_stop.clone(),
+    );
+    std::thread::spawn(move || {
+        let send = |e: RommEvent| {
+            let _ = tx.send(e);
+        };
+        match job {
+            RommJob::Sync { conf, gb_core } => {
+                send(RommEvent::SyncStarted);
+                let api = saves(&conf);
+                let halted = || stop.load(Ordering::SeqCst);
+                match sync_saves(api.as_ref(), &conf, &root, gb_core, &halted) {
+                    Ok(synced) => {
+                        eprintln!(
+                            "slot: romm: sync: sent {}, fetched {}, failed {}, conflicts {}",
+                            synced.sent,
+                            synced.fetched,
+                            synced.failed,
+                            synced.conflicts.len()
+                        );
+                        send(RommEvent::Synced(synced));
+                    }
+                    Err(e) => {
+                        eprintln!("slot: romm: sync: {e:?}");
+                        send(RommEvent::SyncFailed(e));
+                    }
+                }
+            }
+            RommJob::Resolve {
+                conf,
+                gb_core,
+                conflict,
+                choice,
+            } => {
+                let done = !stop.load(Ordering::SeqCst)
+                    && match resolve(saves(&conf).as_ref(), &root, gb_core, &conflict, choice) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            eprintln!("slot: romm: sync: {}: {e:?}", conflict.stem);
+                            false
+                        }
+                    };
+                send(RommEvent::Resolved { conflict, done });
+            }
+            _ => {}
+        }
+        let _ = back.send(Work::SavesDone);
+    });
 }
 
 fn begin(task: Task, back: Sender<Work>, tx: Sender<RommEvent>) {
@@ -598,6 +696,8 @@ fn work(mut runner: Runner, back: Sender<Work>, rx: Receiver<Work>, tx: Sender<R
     let mut later: VecDeque<Work> = VecDeque::new();
     let mut line = Line::new(runner.dial.clone(), runner.halt.clone(), back.clone());
     let mut live = false;
+    let mut saving = false;
+    let mut saves_later: VecDeque<RommJob> = VecDeque::new();
     loop {
         let job = match later.pop_front() {
             Some(job) => job,
@@ -646,6 +746,24 @@ fn work(mut runner: Runner, back: Sender<Work>, rx: Receiver<Work>, tx: Sender<R
                 runner.halt.store(false, Ordering::SeqCst);
             }
             Work::Job(RommJob::CancelPair) => {}
+            Work::Job(job @ (RommJob::Sync { .. } | RommJob::Resolve { .. })) => {
+                let queued_sync = matches!(job, RommJob::Sync { .. })
+                    && saves_later
+                        .iter()
+                        .any(|j| matches!(j, RommJob::Sync { .. }));
+                if saving {
+                    if !queued_sync {
+                        saves_later.push_back(job);
+                    }
+                } else {
+                    saving = true;
+                    saves_job(&runner, job, back.clone(), tx.clone());
+                }
+            }
+            Work::SavesDone => match saves_later.pop_front() {
+                Some(job) => saves_job(&runner, job, back.clone(), tx.clone()),
+                None => saving = false,
+            },
             Work::Ran(id, result) => {
                 if runner.ran(&id, result, &mut emit) && live {
                     claim(&mut runner, &back, &tx);

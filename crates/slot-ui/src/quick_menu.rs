@@ -144,6 +144,15 @@ pub enum QuickRow {
     RommStatus,
     RommPairedServer,
     RommDisconnect,
+    RommSaveSync,
+    RommSyncNow,
+    RommConflicts,
+    RommConflictGame,
+    RommConflictCard,
+    RommConflictServer,
+    RommKeepLocal,
+    RommTakeRomm,
+    RommSkip,
     GbaOverlay,
     GbOverlay,
     GbcOverlay,
@@ -157,7 +166,7 @@ pub enum QuickRow {
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 143 + cfg!(feature = "nds") as usize] = [
+    pub const ALL: [QuickRow; 152 + cfg!(feature = "nds") as usize] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -293,6 +302,15 @@ impl QuickRow {
         QuickRow::RommStatus,
         QuickRow::RommPairedServer,
         QuickRow::RommDisconnect,
+        QuickRow::RommSaveSync,
+        QuickRow::RommSyncNow,
+        QuickRow::RommConflicts,
+        QuickRow::RommConflictGame,
+        QuickRow::RommConflictCard,
+        QuickRow::RommConflictServer,
+        QuickRow::RommKeepLocal,
+        QuickRow::RommTakeRomm,
+        QuickRow::RommSkip,
         QuickRow::GbaOverlay,
         QuickRow::GbOverlay,
         QuickRow::GbcOverlay,
@@ -345,7 +363,7 @@ impl QuickRow {
         QuickRow::FetchBoxArt,
     ];
 
-    pub const ROMM: [QuickRow; 8] = [
+    pub const ROMM: [QuickRow; 11] = [
         QuickRow::RommProtocol,
         QuickRow::RommServer,
         QuickRow::RommPort,
@@ -353,6 +371,9 @@ impl QuickRow {
         QuickRow::RommPair,
         QuickRow::RommStatus,
         QuickRow::RommPairedServer,
+        QuickRow::RommSaveSync,
+        QuickRow::RommSyncNow,
+        QuickRow::RommConflicts,
         QuickRow::RommDisconnect,
     ];
 
@@ -364,10 +385,23 @@ impl QuickRow {
         QuickRow::RommPair,
     ];
 
-    pub const ROMM_PAIRED: [QuickRow; 3] = [
+    pub const ROMM_PAIRED: [QuickRow; 6] = [
         QuickRow::RommStatus,
         QuickRow::RommPairedServer,
+        QuickRow::RommSaveSync,
+        QuickRow::RommSyncNow,
+        QuickRow::RommConflicts,
         QuickRow::RommDisconnect,
+    ];
+
+    /// One save changed both on the card and in RomM, and the three ways to settle it.
+    pub const ROMM_CONFLICT: [QuickRow; 6] = [
+        QuickRow::RommConflictGame,
+        QuickRow::RommConflictCard,
+        QuickRow::RommConflictServer,
+        QuickRow::RommKeepLocal,
+        QuickRow::RommTakeRomm,
+        QuickRow::RommSkip,
     ];
 
     pub const CONTROL_PAGES: [QuickRow; 4] = [
@@ -595,7 +629,16 @@ impl QuickRow {
             | QuickRow::RommPair
             | QuickRow::RommStatus
             | QuickRow::RommPairedServer
+            | QuickRow::RommSaveSync
+            | QuickRow::RommSyncNow
+            | QuickRow::RommConflicts
             | QuickRow::RommDisconnect => &QuickRow::ROMM,
+            QuickRow::RommConflictGame
+            | QuickRow::RommConflictCard
+            | QuickRow::RommConflictServer
+            | QuickRow::RommKeepLocal
+            | QuickRow::RommTakeRomm
+            | QuickRow::RommSkip => &QuickRow::ROMM_CONFLICT,
             QuickRow::ControlsShelf
             | QuickRow::ControlsCollections
             | QuickRow::Shortcuts
@@ -648,6 +691,7 @@ impl QuickRow {
             QuickRow::Wifi => Some(QuickRow::System),
             QuickRow::Server => Some(QuickRow::Network),
             QuickRow::RommProtocol => Some(QuickRow::Romm),
+            QuickRow::RommConflictGame => Some(QuickRow::RommConflicts),
             QuickRow::WifiPower => Some(QuickRow::Wifi),
             QuickRow::ControlsShelf => Some(QuickRow::Controls),
             QuickRow::ShelfPrev => Some(QuickRow::ControlsShelf),
@@ -691,6 +735,7 @@ impl QuickRow {
             QuickRow::System => Some(QuickRow::SYSTEM[0]),
             QuickRow::Network => Some(QuickRow::NETWORK[0]),
             QuickRow::Romm => Some(QuickRow::ROMM[0]),
+            QuickRow::RommConflicts => Some(QuickRow::ROMM_CONFLICT[0]),
             QuickRow::Wifi => Some(QuickRow::WIFI[0]),
             QuickRow::Controls => Some(QuickRow::CONTROL_PAGES[0]),
             QuickRow::ControlsShelf => Some(QuickRow::SHELF_KEYS[0]),
@@ -783,6 +828,15 @@ impl QuickRow {
             QuickRow::RommPair => "Pair",
             QuickRow::RommStatus => "Status",
             QuickRow::RommDisconnect => "Disconnect",
+            QuickRow::RommSaveSync => "Save Sync",
+            QuickRow::RommSyncNow => "Sync Now",
+            QuickRow::RommConflicts => "Conflicts",
+            QuickRow::RommConflictGame => "Game",
+            QuickRow::RommConflictCard => "On Card",
+            QuickRow::RommConflictServer => "In RomM",
+            QuickRow::RommKeepLocal => "Keep Card Save",
+            QuickRow::RommTakeRomm => "Take RomM Save",
+            QuickRow::RommSkip => "Skip",
             QuickRow::Controls => "Controls",
             QuickRow::ControlsShelf => "Shelf",
             QuickRow::ControlsCollections => "Collections",
@@ -905,6 +959,11 @@ impl QuickRow {
                 | QuickRow::RommPort
                 | QuickRow::RommPair
                 | QuickRow::RommDisconnect
+                | QuickRow::RommSyncNow
+                | QuickRow::RommConflicts
+                | QuickRow::RommKeepLocal
+                | QuickRow::RommTakeRomm
+                | QuickRow::RommSkip
         )
     }
 
@@ -1243,6 +1302,9 @@ impl QuickValue {
 }
 
 pub const QUICK_PITCH: f32 = 52.0;
+/// How many RomM rows show a text of their own: the RomM row, server, port, status, the last
+/// save sync, the conflicts left, and the conflict's game and its two times.
+pub const ROMM_TEXTS: usize = 9;
 pub const QUICK_EDGE: f32 = 32.0;
 pub const QUICK_LABEL_X: f32 = 53.0;
 pub const QUICK_VALUE_GAP: f32 = 24.0;
@@ -1747,7 +1809,7 @@ pub struct QuickMenu<'a> {
     pub clock: Option<[(TexId, u32, u32); 2]>,
     pub wallpaper: Option<[(TexId, u32, u32); 2]>,
     pub networks: Option<[(TexId, u32, u32); 2]>,
-    pub romm: [Option<[(TexId, u32, u32); 2]>; 4],
+    pub romm: [Option<[(TexId, u32, u32); 2]>; ROMM_TEXTS],
     pub kid_shelf: Option<[(TexId, u32, u32); 2]>,
     pub nickname: Option<[(TexId, u32, u32); 2]>,
     pub faces: Option<&'a QuickMenuFaces>,
@@ -1825,6 +1887,11 @@ impl QuickMenu<'_> {
                 }
                 QuickRow::RommPort => self.romm[2].map(|c| c[lit as usize]),
                 QuickRow::RommStatus => self.romm[3].map(|c| c[lit as usize]),
+                QuickRow::RommSyncNow => self.romm[4].map(|c| c[lit as usize]),
+                QuickRow::RommConflicts => self.romm[5].map(|c| c[lit as usize]),
+                QuickRow::RommConflictGame => self.romm[6].map(|c| c[lit as usize]),
+                QuickRow::RommConflictCard => self.romm[7].map(|c| c[lit as usize]),
+                QuickRow::RommConflictServer => self.romm[8].map(|c| c[lit as usize]),
                 QuickRow::KidShelf => self.kid_shelf.map(|c| c[lit as usize]),
                 QuickRow::Nickname => self.nickname.map(|c| c[lit as usize]),
                 QuickRow::Palette | QuickRow::GbPalette => self.palette.map(|c| c[lit as usize]),

@@ -226,7 +226,7 @@ fn a_save_only_on_the_card_goes_to_romm_in_grouts_slot() {
         ("GB", "Tetris (World) (Rev 1).gb", None),
     ]);
     let api = romm().answer(Some(5), vec![op(SyncAction::Upload, 1, None)]);
-    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte).unwrap();
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
     assert_eq!((synced.sent, synced.fetched, synced.failed), (1, 0, 0));
     assert!(synced.conflicts.is_empty());
 
@@ -274,7 +274,7 @@ fn a_newer_save_from_romm_is_backed_up_over_and_puts_the_resume_aside() {
     let api = romm()
         .answer(Some(5), vec![op(SyncAction::Download, 3, Some(7))])
         .content(7, b"NEWER");
-    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte).unwrap();
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
     assert_eq!((synced.sent, synced.fetched, synced.failed), (0, 1, 0));
     assert_eq!(
         sav(d.path(), Platform::Gba, "Emerald (USA)"),
@@ -301,7 +301,7 @@ fn a_save_for_a_game_with_none_on_the_card_needs_no_backup() {
     let api = romm()
         .answer(None, vec![op(SyncAction::Download, 2, Some(8))])
         .content(8, b"FROM ROMM");
-    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte).unwrap();
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
     assert_eq!(synced.fetched, 1);
     assert_eq!(
         sav(d.path(), Platform::Gb, "Tetris (World) (Rev 1)"),
@@ -317,7 +317,7 @@ fn a_failed_backup_leaves_the_cards_save_alone() {
     let api = romm()
         .answer(Some(5), vec![op(SyncAction::Download, 3, Some(7))])
         .content(7, b"NEWER");
-    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte).unwrap();
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
     assert_eq!((synced.fetched, synced.failed), (0, 1));
     assert_eq!(
         sav(d.path(), Platform::Gba, "Emerald (USA)"),
@@ -333,7 +333,7 @@ fn an_empty_save_from_romm_is_not_written() {
     let api = romm()
         .answer(None, vec![op(SyncAction::Download, 3, Some(7))])
         .content(7, b"");
-    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte).unwrap();
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
     assert_eq!(synced.failed, 1);
     assert_eq!(
         sav(d.path(), Platform::Gba, "Emerald (USA)"),
@@ -353,7 +353,7 @@ fn saves_changed_on_both_sides_are_handed_back_untouched() {
     let api = romm()
         .answer(Some(5), vec![theirs, op(SyncAction::Upload, 1, None)])
         .content(9, b"ROMM3");
-    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte).unwrap();
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
     assert_eq!((synced.sent, synced.fetched, synced.failed), (1, 0, 0));
     assert_eq!(synced.conflicts.len(), 1);
     let c = &synced.conflicts[0];
@@ -465,7 +465,7 @@ fn only_game_boy_saves_are_synced() {
     api.state()
         .games
         .push(game(40, Platform::Gbav, "Movie.gba"));
-    sync_saves(&api, &paired(), d.path(), Core::Gambatte).unwrap();
+    sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
     let asked = &api.state().asked[0];
     assert_eq!(asked["rom_ids"], serde_json::json!([3]));
     assert_eq!(asked["saves"].as_array().unwrap().len(), 1);
@@ -477,7 +477,7 @@ fn ops_for_games_not_on_the_card_are_ignored() {
     let api = romm()
         .answer(Some(5), vec![op(SyncAction::Download, 2, Some(8))])
         .content(8, b"TETRIS");
-    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte).unwrap();
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
     assert_eq!((synced.sent, synced.fetched, synced.failed), (0, 0, 0));
     assert_eq!(sav(d.path(), Platform::Gb, "Tetris (World) (Rev 1)"), None);
 }
@@ -488,7 +488,7 @@ fn an_offline_romm_changes_nothing() {
     let api = romm();
     api.state().answer = Some(Err(ApiError::Offline));
     assert_eq!(
-        sync_saves(&api, &paired(), d.path(), Core::Gambatte),
+        sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false),
         Err(ApiError::Offline)
     );
     assert_eq!(
@@ -574,4 +574,90 @@ fn romms_times_are_read_with_their_offsets() {
     assert_eq!(parse_rfc3339("1970-01-01T23:00:00-01:00"), Some(86_400));
     assert_eq!(parse_rfc3339("soon"), None);
     assert_eq!(rfc3339(86_400 + 3661), "1970-01-02T01:01:01Z");
+}
+
+#[test]
+fn a_sync_told_to_stop_touches_no_more_saves() {
+    let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"OLD"))]);
+    let api = romm()
+        .answer(Some(5), vec![op(SyncAction::Download, 3, Some(7))])
+        .content(7, b"NEWER");
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| true).unwrap();
+    assert_eq!((synced.fetched, synced.failed), (0, 0));
+    assert_eq!(
+        sav(d.path(), Platform::Gba, "Emerald (USA)"),
+        Some(b"OLD".to_vec())
+    );
+    assert_eq!(api.state().completed, vec![(5, 0, 0)]);
+}
+
+mod worker {
+    use super::*;
+    use slot::romm::jobs::{spawn, Runner};
+    use slot::romm::{Api, RommEvent, RommJob, RommJobs};
+
+    fn queue(root: &Path, api: Fake) -> Box<dyn RommJobs> {
+        let runner = Runner::new(
+            root.to_path_buf(),
+            Box::new(|_: &RommConf| -> Box<dyn Api> { panic!("no claims here") }),
+            |_, _| false,
+        )
+        .with_saves(Arc::new(move |_| Box::new(api.clone())));
+        spawn(runner)
+    }
+
+    fn events_until(
+        jobs: &mut Box<dyn RommJobs>,
+        done: impl Fn(&RommEvent) -> bool,
+    ) -> Vec<RommEvent> {
+        let mut seen = Vec::new();
+        for _ in 0..500 {
+            while let Some(e) = jobs.take() {
+                let last = done(&e);
+                seen.push(e);
+                if last {
+                    return seen;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("never finished: {seen:?}");
+    }
+
+    #[test]
+    fn a_sync_runs_in_the_background_and_says_how_it_went() {
+        let d = card_with(&[("GB", "Tennis (World).gb", Some(b"SRAM"))]);
+        let api = romm().answer(Some(5), vec![op(SyncAction::Upload, 1, None)]);
+        let mut jobs = queue(d.path(), api.clone());
+        jobs.ask(RommJob::Sync {
+            conf: paired(),
+            gb_core: Core::Gambatte,
+        });
+        let seen = events_until(&mut jobs, |e| matches!(e, RommEvent::Synced(_)));
+        assert_eq!(seen[0], RommEvent::SyncStarted);
+        assert!(matches!(seen.last(), Some(RommEvent::Synced(s)) if s.sent == 1));
+        assert_eq!(api.state().uploads.len(), 1);
+    }
+
+    #[test]
+    fn a_settled_conflict_says_so() {
+        let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"CARD3"))]);
+        let api = romm().content(9, b"ROMM3");
+        let mut jobs = queue(d.path(), api);
+        jobs.ask(RommJob::Resolve {
+            conf: paired(),
+            gb_core: Core::Gambatte,
+            conflict: emerald_conflict(),
+            choice: Choice::TakeRomm,
+        });
+        let seen = events_until(&mut jobs, |e| matches!(e, RommEvent::Resolved { .. }));
+        assert!(matches!(
+            seen.last(),
+            Some(RommEvent::Resolved { done: true, .. })
+        ));
+        assert_eq!(
+            sav(d.path(), Platform::Gba, "Emerald (USA)"),
+            Some(b"ROMM3".to_vec())
+        );
+    }
 }

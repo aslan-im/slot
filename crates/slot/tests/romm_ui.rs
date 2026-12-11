@@ -2,7 +2,9 @@ mod common;
 
 use common::{app_booting_at, tmp_root_with_carts, CLOCK_IS_SET};
 use slot::app::{App, KeyboardFor, Phase};
-use slot::romm::{PairFail, Protocol, RommConf, RommEvent, RommJob, RommJobs};
+use slot::romm::{
+    ApiError, Choice, Conflict, PairFail, Protocol, RommConf, RommEvent, RommJob, RommJobs, Synced,
+};
 use slot_input::{Action, Btn, Millis};
 use slot_store::{write_slot_state, Platform, SlotState};
 use slot_ui::QuickRow;
@@ -202,7 +204,15 @@ fn paired_page_shows_status_server_disconnect() {
     open_at(&mut a, QuickRow::Romm);
     press(&mut a, Btn::A);
     assert_eq!(a.quick_menu(), Some(QuickRow::RommStatus));
-    assert_eq!(shown(&a, &QuickRow::ROMM), QuickRow::ROMM_PAIRED.to_vec());
+    assert_eq!(
+        shown(&a, &QuickRow::ROMM),
+        [
+            QuickRow::RommStatus,
+            QuickRow::RommPairedServer,
+            QuickRow::RommSaveSync,
+            QuickRow::RommDisconnect,
+        ]
+    );
 }
 
 #[derive(Clone, Default)]
@@ -672,4 +682,217 @@ fn a_lone_cart_still_locks_in_without_romm() {
     assert!(a.single_cart());
     a.apply(Action::Eject);
     assert!(matches!(a.phase(), Phase::Playing { .. }));
+}
+
+fn syncing_on_the_shelf() -> (TempDir, App, Script) {
+    let (d, mut a) = booted();
+    pair(&mut a);
+    a.romm.saves = true;
+    a.romm.save(d.path()).unwrap();
+    let script = scripted(&mut a);
+    (d, a, script)
+}
+
+fn syncs(script: &Script) -> usize {
+    let asked = script.asked.lock().unwrap();
+    asked
+        .iter()
+        .filter(|j| matches!(j, RommJob::Sync { .. }))
+        .count()
+}
+
+fn conflict(stem: &str) -> Conflict {
+    Conflict {
+        rom_id: 3,
+        save_id: 9,
+        platform: Platform::Gba,
+        stem: stem.into(),
+        local_at: 1_765_533_600,
+        server_at: None,
+    }
+}
+
+fn synced_with(a: &mut App, script: &Script, conflicts: Vec<Conflict>) {
+    script
+        .events
+        .lock()
+        .unwrap()
+        .push(RommEvent::Synced(Synced {
+            sent: 0,
+            fetched: 0,
+            failed: 0,
+            conflicts,
+        }));
+    pump(a);
+}
+
+#[test]
+fn save_sync_is_off_until_turned_on_and_is_kept_on_the_card() {
+    let (d, mut a) = booted();
+    pair(&mut a);
+    a.romm.save(d.path()).unwrap();
+    assert!(!shown(&a, &QuickRow::ROMM).contains(&QuickRow::RommSyncNow));
+    open_at(&mut a, QuickRow::RommSaveSync);
+    press(&mut a, Btn::A);
+    assert!(a.romm.saves);
+    assert!(RommConf::load(d.path()).saves);
+    assert!(shown(&a, &QuickRow::ROMM).contains(&QuickRow::RommSyncNow));
+}
+
+#[test]
+fn no_sync_while_save_sync_is_off() {
+    let (_d, mut a, script) = paired_on_the_shelf();
+    advance(&mut a, 60_000);
+    assert_eq!(syncs(&script), 0);
+}
+
+#[test]
+fn a_sync_goes_out_at_start_and_once_only() {
+    let (_d, mut a, script) = syncing_on_the_shelf();
+    advance(&mut a, 1);
+    assert_eq!(syncs(&script), 1);
+    assert!(script.asked.lock().unwrap().iter().any(
+        |j| matches!(j, RommJob::Sync { conf, .. } if conf.device_id.as_deref() == Some("d1"))
+    ));
+    advance(&mut a, 60_000);
+    assert_eq!(syncs(&script), 1);
+}
+
+#[test]
+fn no_sync_in_a_game_and_one_after_it() {
+    let (_d, mut a, script) = syncing_on_the_shelf();
+    a.apply(Action::Insert);
+    advance(&mut a, 60_000);
+    assert_eq!(syncs(&script), 0);
+    a.apply(Action::Eject);
+    for _ in 0..600 {
+        a.update(1.0 / 60.0);
+    }
+    assert!(matches!(a.phase(), Phase::Shelf), "{:?}", a.phase());
+    assert_eq!(syncs(&script), 1);
+}
+
+#[test]
+fn a_sync_waits_for_the_one_running_then_sync_now_asks_again() {
+    let (_d, mut a, script) = syncing_on_the_shelf();
+    advance(&mut a, 1);
+    assert_eq!(syncs(&script), 1);
+    open_at(&mut a, QuickRow::RommSyncNow);
+    press(&mut a, Btn::A);
+    assert_eq!(syncs(&script), 1, "the first is still running");
+    synced_with(&mut a, &script, vec![]);
+    assert_eq!(syncs(&script), 2);
+}
+
+#[test]
+fn a_sync_reads_how_it_went() {
+    let (_d, mut a, script) = syncing_on_the_shelf();
+    advance(&mut a, 1);
+    script.events.lock().unwrap().push(RommEvent::SyncStarted);
+    pump(&mut a);
+    assert_eq!(a.romm_texts()[4], "Syncing");
+    synced_with(&mut a, &script, vec![]);
+    assert_eq!(a.romm_texts()[4], "Synced");
+    script
+        .events
+        .lock()
+        .unwrap()
+        .push(RommEvent::SyncFailed(ApiError::Offline));
+    pump(&mut a);
+    assert_eq!(a.romm_texts()[4], "Offline");
+    script
+        .events
+        .lock()
+        .unwrap()
+        .push(RommEvent::SyncFailed(ApiError::Client(403)));
+    pump(&mut a);
+    assert_eq!(a.romm_texts()[4], "Pair Again");
+}
+
+#[test]
+fn a_conflict_waits_for_the_player_and_keeping_the_card_save_sends_it() {
+    let (_d, mut a, script) = syncing_on_the_shelf();
+    advance(&mut a, 1);
+    assert!(!shown(&a, &QuickRow::ROMM).contains(&QuickRow::RommConflicts));
+    synced_with(&mut a, &script, vec![conflict("Emerald")]);
+    let texts = a.romm_texts();
+    assert_eq!(texts[4], "1 Conflict");
+    assert_eq!(texts[5], "1");
+    assert_eq!(texts[6], "Emerald");
+    assert_ne!(texts[7], "Unknown");
+    assert_eq!(texts[8], "Unknown");
+    assert!(!script
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|j| matches!(j, RommJob::Resolve { .. })));
+    open_at(&mut a, QuickRow::RommConflicts);
+    press(&mut a, Btn::A);
+    assert_eq!(a.quick_menu(), Some(QuickRow::RommKeepLocal));
+    press(&mut a, Btn::A);
+    assert!(script.asked.lock().unwrap().iter().any(|j| matches!(
+        j,
+        RommJob::Resolve { conflict, choice: Choice::KeepLocal, .. } if conflict.stem == "Emerald"
+    )));
+    assert_eq!(a.quick_menu(), Some(QuickRow::RommSyncNow));
+    assert!(!shown(&a, &QuickRow::ROMM).contains(&QuickRow::RommConflicts));
+}
+
+#[test]
+fn conflicts_go_one_at_a_time_and_a_skip_settles_nothing() {
+    let (_d, mut a, script) = syncing_on_the_shelf();
+    advance(&mut a, 1);
+    synced_with(
+        &mut a,
+        &script,
+        vec![conflict("Emerald"), conflict("Fusion")],
+    );
+    assert_eq!(a.romm_texts()[4], "2 Conflicts");
+    open_at(&mut a, QuickRow::RommConflicts);
+    press(&mut a, Btn::A);
+    for _ in 0..2 {
+        press(&mut a, Btn::Down);
+    }
+    assert_eq!(a.quick_menu(), Some(QuickRow::RommSkip));
+    press(&mut a, Btn::A);
+    assert_eq!(a.romm_texts()[6], "Fusion");
+    assert_eq!(a.quick_menu(), Some(QuickRow::RommSkip));
+    press(&mut a, Btn::Up);
+    press(&mut a, Btn::A);
+    let asked = script.asked.lock().unwrap();
+    let resolves: Vec<_> = asked
+        .iter()
+        .filter_map(|j| match j {
+            RommJob::Resolve {
+                conflict, choice, ..
+            } => Some((conflict.stem.clone(), *choice)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(resolves, vec![("Fusion".to_string(), Choice::TakeRomm)]);
+}
+
+#[test]
+fn a_failed_settling_brings_the_conflict_back() {
+    let (_d, mut a, script) = syncing_on_the_shelf();
+    advance(&mut a, 1);
+    script.events.lock().unwrap().push(RommEvent::Resolved {
+        conflict: conflict("Emerald"),
+        done: false,
+    });
+    pump(&mut a);
+    assert_eq!(a.romm_texts()[4], "Failed");
+    assert!(shown(&a, &QuickRow::ROMM).contains(&QuickRow::RommConflicts));
+}
+
+#[test]
+fn turning_save_sync_off_drops_the_conflicts() {
+    let (_d, mut a, script) = syncing_on_the_shelf();
+    advance(&mut a, 1);
+    synced_with(&mut a, &script, vec![conflict("Emerald")]);
+    open_at(&mut a, QuickRow::RommSaveSync);
+    press(&mut a, Btn::A);
+    assert!(!a.romm.saves);
+    assert!(!shown(&a, &QuickRow::ROMM).contains(&QuickRow::RommConflicts));
 }

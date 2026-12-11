@@ -755,7 +755,7 @@ pub struct App {
     quick_clock_faces: Option<[(TexId, u32, u32); 2]>,
     quick_wallpaper_faces: Option<[(TexId, u32, u32); 2]>,
     quick_network_faces: Option<[(TexId, u32, u32); 2]>,
-    quick_romm_faces: [Option<[(TexId, u32, u32); 2]>; 4],
+    quick_romm_faces: [Option<[(TexId, u32, u32); 2]>; slot_ui::ROMM_TEXTS],
     quick_kid_shelf_faces: Option<[(TexId, u32, u32); 2]>,
     quick_nickname_faces: Option<[(TexId, u32, u32); 2]>,
     kid_faces: Vec<(TexId, u32, u32)>,
@@ -846,6 +846,13 @@ pub struct App {
     unwrap_tex: Option<UnwrapTextures>,
     romm_note: Option<String>,
     romm_online: bool,
+    /// A save sync is owed: at start, once Wi-Fi is up, after a game, or asked for.
+    romm_sync_due: bool,
+    romm_syncing: bool,
+    /// A game was in the slot at the last tick, so its save may have changed.
+    romm_seated: bool,
+    romm_sync_status: Option<String>,
+    romm_conflicts: Vec<crate::romm::Conflict>,
     pair_screen: PairScreen,
     pair_faces: Option<PairFaces>,
     fetch_art: Option<FetchArt>,
@@ -1071,6 +1078,11 @@ impl App {
             unwrap_tex: None,
             romm_note: None,
             romm_online: false,
+            romm_sync_due: false,
+            romm_syncing: false,
+            romm_seated: false,
+            romm_sync_status: None,
+            romm_conflicts: Vec::new(),
             pair_screen: PairScreen::Starting,
             pair_faces: None,
             fetch_art: None,
@@ -1295,7 +1307,7 @@ impl App {
             quick_clock_faces: None,
             quick_wallpaper_faces: None,
             quick_network_faces: None,
-            quick_romm_faces: [None; 4],
+            quick_romm_faces: [None; slot_ui::ROMM_TEXTS],
             quick_kid_shelf_faces: None,
             quick_nickname_faces: None,
             kid_faces: Vec::new(),
@@ -2994,7 +3006,16 @@ impl App {
                 crate::romm::Protocol::Http => QuickValue::Http,
             }),
             QuickRow::RommSelfSigned => Some(QuickValue::flag(self.romm.self_signed)),
-            QuickRow::Romm
+            QuickRow::RommSaveSync => Some(QuickValue::flag(self.romm.saves)),
+            QuickRow::RommSyncNow
+            | QuickRow::RommConflicts
+            | QuickRow::RommConflictGame
+            | QuickRow::RommConflictCard
+            | QuickRow::RommConflictServer
+            | QuickRow::RommKeepLocal
+            | QuickRow::RommTakeRomm
+            | QuickRow::RommSkip
+            | QuickRow::Romm
             | QuickRow::RommServer
             | QuickRow::KidShelf
             | QuickRow::Nickname
@@ -3106,7 +3127,10 @@ impl App {
         self.quick_network_faces = Some([dim, lit]);
     }
 
-    pub fn set_quick_romm_faces(&mut self, faces: [Option<[(TexId, u32, u32); 2]>; 4]) {
+    pub fn set_quick_romm_faces(
+        &mut self,
+        faces: [Option<[(TexId, u32, u32); 2]>; slot_ui::ROMM_TEXTS],
+    ) {
         self.quick_romm_faces = faces;
     }
 
@@ -3306,15 +3330,11 @@ impl App {
         self.land_for_kid();
     }
 
-    pub fn romm_texts(&self) -> [String; 4] {
+    pub fn romm_texts(&self) -> [String; slot_ui::ROMM_TEXTS] {
         let host = self.romm.host();
         let server = match host.is_empty() {
             true => "Not Set".to_string(),
-            false if host.chars().count() > ROMM_HOST_SHOWN => {
-                let head: String = host.chars().take(ROMM_HOST_SHOWN - 3).collect();
-                format!("{head}...")
-            }
-            false => host.to_string(),
+            false => shortened(host, ROMM_HOST_SHOWN),
         };
         let row = match (self.romm.paired(), self.romm_online) {
             (false, _) => "SETUP",
@@ -3324,7 +3344,28 @@ impl App {
         .to_string();
         let port = self.romm.port.map(|p| p.to_string()).unwrap_or_default();
         let status = self.romm_note.clone().unwrap_or("Paired".to_string());
-        [row, server, port, status]
+        let sync = self.romm_sync_status.clone().unwrap_or_default();
+        let conflicts = match self.romm_conflicts.len() {
+            0 => String::new(),
+            n => n.to_string(),
+        };
+        let conflict = self.romm_conflicts.first();
+        let game = conflict.map_or(String::new(), |c| shortened(&c.stem, ROMM_HOST_SHOWN));
+        let when = |secs: Option<i64>| match secs {
+            Some(secs) if secs > 0 => self.local_stamp(secs),
+            _ => "Unknown".to_string(),
+        };
+        let card = conflict.map_or(String::new(), |c| when(Some(c.local_at)));
+        let romm = conflict.map_or(String::new(), |c| when(c.server_at));
+        [row, server, port, status, sync, conflicts, game, card, romm]
+    }
+
+    /// A time as the clock shows it, as `MM-DD HH:MM` in the chosen zone.
+    fn local_stamp(&self, utc: i64) -> String {
+        let local = self.state.zone.local(utc);
+        let (_, m, d) = slot_store::civil_from_days(local.div_euclid(86_400));
+        let rem = local.rem_euclid(86_400);
+        format!("{m:02}-{d:02} {:02}:{:02}", rem / 3600, rem / 60 % 60)
     }
 
     pub fn set_quick_bezel_faces(
@@ -3883,6 +3924,12 @@ impl App {
         match self.romm.paired() {
             true => hidden.extend(QuickRow::ROMM_SETUP),
             false => hidden.extend(QuickRow::ROMM_PAIRED),
+        }
+        if !self.romm.saves {
+            hidden.push(QuickRow::RommSyncNow);
+        }
+        if self.romm_conflicts.is_empty() {
+            hidden.push(QuickRow::RommConflicts);
         }
         if self.romm.protocol == crate::romm::Protocol::Http {
             hidden.push(QuickRow::RommSelfSigned);
@@ -6793,7 +6840,17 @@ impl App {
             QuickRow::Server => self.open_server(),
             QuickRow::WifiPower => self.set_wifi_off(!self.state.wifi_off),
             QuickRow::Networks => self.open_networks(),
-            QuickRow::RommProtocol | QuickRow::RommSelfSigned => self.change_setting(row, true),
+            QuickRow::RommProtocol | QuickRow::RommSelfSigned | QuickRow::RommSaveSync => {
+                self.change_setting(row, true)
+            }
+            QuickRow::RommSyncNow => self.sync_now(),
+            QuickRow::RommConflicts => self.open_conflict(),
+            QuickRow::RommKeepLocal => self.settle_conflict(Some(crate::romm::Choice::KeepLocal)),
+            QuickRow::RommTakeRomm => self.settle_conflict(Some(crate::romm::Choice::TakeRomm)),
+            QuickRow::RommSkip => self.settle_conflict(None),
+            QuickRow::RommConflictGame
+            | QuickRow::RommConflictCard
+            | QuickRow::RommConflictServer => {}
             QuickRow::Nickname => {
                 let text = self.state.nickname.clone();
                 self.open_keyboard(
@@ -6975,6 +7032,15 @@ impl App {
             }
             QuickRow::RommSelfSigned => {
                 self.romm.self_signed = !self.romm.self_signed;
+                return self.save_romm();
+            }
+            QuickRow::RommSaveSync => {
+                self.romm.saves = !self.romm.saves;
+                self.romm_sync_due = self.romm.saves;
+                if !self.romm.saves {
+                    self.romm_sync_status = None;
+                    self.romm_conflicts.clear();
+                }
                 return self.save_romm();
             }
             QuickRow::Blending => {
@@ -7306,6 +7372,15 @@ impl App {
             | QuickRow::RommStatus
             | QuickRow::RommPairedServer
             | QuickRow::RommDisconnect
+            | QuickRow::RommSaveSync
+            | QuickRow::RommSyncNow
+            | QuickRow::RommConflicts
+            | QuickRow::RommConflictGame
+            | QuickRow::RommConflictCard
+            | QuickRow::RommConflictServer
+            | QuickRow::RommKeepLocal
+            | QuickRow::RommTakeRomm
+            | QuickRow::RommSkip
             | QuickRow::Nickname
             | QuickRow::Server => return,
             #[cfg(feature = "nds")]
@@ -9033,7 +9108,7 @@ impl App {
                     clock: None,
                     wallpaper: None,
                     networks: None,
-                    romm: [None; 4],
+                    romm: [None; slot_ui::ROMM_TEXTS],
                     kid_shelf: None,
                     nickname: None,
                     gba_overlay: None,
@@ -14258,10 +14333,14 @@ impl App {
 
     fn romm_tick(&mut self, now: Millis) {
         if !self.romm_quiet() {
+            self.romm_seated = true;
             if self.romm_open {
                 self.stop_romm();
             }
             return;
+        }
+        if std::mem::take(&mut self.romm_seated) {
+            self.romm_sync_due = true;
         }
         for (platform, stem) in std::mem::take(&mut self.romm_gifts) {
             self.gift_arrived(platform, &stem);
@@ -14280,11 +14359,97 @@ impl App {
         if !self.romm_open {
             self.romm_open = true;
             self.romm_poll_at = now;
+            self.romm_sync_due = true;
         }
         if now >= self.romm_poll_at {
             self.romm_poll_at = now + ROMM_POLL_MS;
             self.romm_jobs.ask(RommJob::Claim);
         }
+        self.romm_sync();
+    }
+
+    /// Starts an owed save sync, once saves sync and none is running.
+    fn romm_sync(&mut self) {
+        if !self.romm_sync_due || self.romm_syncing || !self.romm.syncs_saves() {
+            return;
+        }
+        self.romm_sync_due = false;
+        self.romm_syncing = true;
+        self.romm_jobs.ask(RommJob::Sync {
+            conf: self.romm.clone(),
+            gb_core: self.state.gb_core,
+        });
+    }
+
+    fn sync_now(&mut self) {
+        if !self.wifi_up() {
+            return self.set_update(Some(UpdateState::Notice(NetNotice::NoNetwork)));
+        }
+        self.romm_sync_due = true;
+        if !self.romm_syncing {
+            self.romm_sync_status = Some("Syncing".to_string());
+        }
+        self.romm_sync();
+    }
+
+    fn open_conflict(&mut self) {
+        if !self.romm_conflicts.is_empty() {
+            self.phase = Phase::QuickMenu {
+                row: QuickRow::RommKeepLocal,
+            };
+        }
+    }
+
+    /// Settles the first conflict as chosen, or leaves it for the next sync when skipped, then
+    /// shows the next, or goes back once none are left.
+    fn settle_conflict(&mut self, choice: Option<crate::romm::Choice>) {
+        if !self.romm_quiet() || self.romm_conflicts.is_empty() {
+            return;
+        }
+        let conflict = self.romm_conflicts.remove(0);
+        if let Some(choice) = choice {
+            self.romm_jobs.ask(RommJob::Resolve {
+                conf: self.romm.clone(),
+                gb_core: self.state.gb_core,
+                conflict,
+                choice,
+            });
+        }
+        if self.romm_conflicts.is_empty() {
+            self.romm_sync_status = None;
+            let hidden = self.hidden_rows();
+            self.phase = Phase::QuickMenu {
+                row: match hidden.contains(&QuickRow::RommSyncNow) {
+                    false => QuickRow::RommSyncNow,
+                    true => QuickRow::ROMM[0].shown(&hidden)[0],
+                },
+            };
+        }
+    }
+
+    fn romm_synced(&mut self, synced: crate::romm::Synced) {
+        self.romm_syncing = false;
+        let conflicts = synced.conflicts.len();
+        self.romm_sync_status = Some(match (conflicts, synced.failed) {
+            (1, _) => "1 Conflict".to_string(),
+            (n, _) if n > 1 => format!("{n} Conflicts"),
+            (_, 0) => "Synced".to_string(),
+            (_, n) => format!("{n} Failed"),
+        });
+        self.romm_conflicts = synced.conflicts;
+    }
+
+    fn romm_sync_failed(&mut self, error: crate::romm::ApiError) {
+        use crate::romm::ApiError;
+        self.romm_syncing = false;
+        self.romm_sync_status = Some(
+            match error {
+                ApiError::Unauthorized | ApiError::Client(403) => "Pair Again",
+                ApiError::Offline => "Offline",
+                _ => "Failed",
+            }
+            .to_string(),
+        );
     }
 
     fn gift_arrived(&mut self, platform: Platform, stem: &str) {
@@ -14396,6 +14561,8 @@ impl App {
         self.romm.unpair();
         self.romm_note = None;
         self.romm_online = false;
+        self.romm_sync_status = None;
+        self.romm_conflicts.clear();
         self.save_romm();
         if let Phase::QuickMenu { row } = self.phase {
             if row.page() == QuickRow::ROMM {
@@ -14442,6 +14609,15 @@ impl App {
                     self.pair_screen = PairScreen::Failed(fail);
                 }
                 RommEvent::PairShow { .. } | RommEvent::PairFailed(_) => {}
+                RommEvent::SyncStarted => self.romm_sync_status = Some("Syncing".to_string()),
+                RommEvent::Synced(synced) => self.romm_synced(synced),
+                RommEvent::SyncFailed(error) => self.romm_sync_failed(error),
+                RommEvent::Resolved { conflict, done } => {
+                    if !done {
+                        self.romm_sync_status = Some("Failed".to_string());
+                        self.romm_conflicts.push(conflict);
+                    }
+                }
             }
         }
     }
@@ -16904,4 +17080,15 @@ fn bios_of(bios: &[(Core, u32)], core: Core) -> u32 {
     bios.iter()
         .find(|(c, _)| *c == core)
         .map_or(0, |(_, crc)| *crc)
+}
+
+/// A text cut to `most` characters, ending in `...` when cut.
+fn shortened(text: &str, most: usize) -> String {
+    match text.chars().count() > most {
+        true => {
+            let head: String = text.chars().take(most - 3).collect();
+            format!("{head}...")
+        }
+        false => text.to_string(),
+    }
 }

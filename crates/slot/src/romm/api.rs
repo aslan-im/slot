@@ -163,6 +163,7 @@ pub struct SyncOp {
     pub rom_id: u64,
     pub save_id: Option<u64>,
     pub server_updated_at: Option<String>,
+    pub server_content_hash: Option<String>,
 }
 
 /// A save RomM holds in a game's slot.
@@ -268,6 +269,7 @@ pub fn parse_negotiated(json: &str) -> Result<Negotiated, ApiError> {
                     rom_id: op["rom_id"].as_u64()?,
                     save_id: op["save_id"].as_u64(),
                     server_updated_at: op["server_updated_at"].as_str().map(str::to_string),
+                    server_content_hash: op["server_content_hash"].as_str().map(str::to_string),
                 })
             })
             .collect(),

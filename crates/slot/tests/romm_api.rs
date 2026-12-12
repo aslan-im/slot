@@ -323,6 +323,7 @@ mod save_sync {
                 rom_id: 3,
                 save_id: Some(30),
                 server_updated_at: Some("2026-01-02T03:04:05Z".into()),
+                server_content_hash: None,
             }
         );
     }

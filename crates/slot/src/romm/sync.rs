@@ -23,6 +23,9 @@ pub const SLOT: &str = "autosave";
 /// Where a save RomM replaced is kept, inside `Saves/<SYS>`.
 pub const BACKUP_DIR: &str = ".romm-backup";
 
+/// The card's record of what each game's save was when it last matched RomM's, in `Saves`.
+pub const LEDGER: &str = ".romm-synced";
+
 /// The most games whose saves RomM is asked to send down even when the card has none yet.
 const RESTORE_MAX: usize = 500;
 
@@ -181,6 +184,8 @@ pub fn sync_saves(
     let negotiated = api.negotiate(&ask)?;
     let session = negotiated.session;
     let mut synced = Synced::default();
+    let mut ledger = Ledger::load(root);
+    let server = conf.server.as_str();
     for op in negotiated.ops {
         if stop() {
             break;
@@ -209,10 +214,43 @@ pub fn sync_saves(
                     }
                     continue;
                 }
-                sent => sent.map(|()| synced.sent += 1),
+                sent => sent.map(|hash| {
+                    ledger.set(server, k.rom_id, &hash);
+                    synced.sent += 1
+                }),
             },
             SyncAction::Download => {
-                fetch_save(api, root, k, op.save_id).map(|()| synced.fetched += 1)
+                let card = k.sav.as_deref().map(md5_hex);
+                match card {
+                    // The card already holds RomM's save: RomM is told so, nothing is written.
+                    Some(hash) if op.server_content_hash.as_deref() == Some(hash.as_str()) => {
+                        let told = match op.save_id {
+                            Some(id) => api.downloaded(id, &hash).map_err(SaveError::from),
+                            None => Ok(()),
+                        };
+                        told.map(|()| ledger.set(server, k.rom_id, &hash))
+                    }
+                    // The card's save changed since it last matched RomM's, or never did here:
+                    // replacing it would lose play RomM has not seen, so the player decides.
+                    Some(hash) if !ledger.matches(server, k.rom_id, &hash) => {
+                        match op.save_id {
+                            Some(save_id) => synced.conflicts.push(Conflict {
+                                rom_id: k.rom_id,
+                                save_id,
+                                platform: k.platform,
+                                stem: k.stem.clone(),
+                                local_at: k.at,
+                                server_at: op.server_updated_at.as_deref().and_then(parse_rfc3339),
+                            }),
+                            None => synced.failed += 1,
+                        }
+                        continue;
+                    }
+                    _ => fetch_save(api, root, k, op.save_id).map(|hash| {
+                        ledger.set(server, k.rom_id, &hash);
+                        synced.fetched += 1
+                    }),
+                }
             }
             SyncAction::Conflict => {
                 match (op.save_id, &k.sav) {
@@ -234,6 +272,7 @@ pub fn sync_saves(
             synced.failed += 1;
         }
     }
+    ledger.store(root);
     if let Some(id) = session {
         if let Err(e) = api.complete(id, synced.sent + synced.fetched, synced.failed) {
             eprintln!("slot: romm: sync: complete: {e:?}");
@@ -270,6 +309,7 @@ fn slot_head(
 /// card's once the card's is backed up.
 pub fn resolve(
     api: &dyn SaveApi,
+    conf: &RommConf,
     root: &Path,
     gb_core: Core,
     conflict: &Conflict,
@@ -286,19 +326,23 @@ pub fn resolve(
         sav,
         at: written_at(root, platform, stem),
     };
-    match choice {
+    let hash = match choice {
         Choice::KeepLocal => send_save(api, &k, None, true),
         Choice::TakeRomm => fetch_save(api, root, &k, Some(conflict.save_id)),
-    }
+    }?;
+    let mut ledger = Ledger::load(root);
+    ledger.set(&conf.server, conflict.rom_id, &hash);
+    ledger.store(root);
+    Ok(())
 }
 
-/// Sends a game's save to RomM, into the slot Grout uses.
+/// Sends a game's save to RomM, into the slot Grout uses, and answers its hash.
 fn send_save(
     api: &dyn SaveApi,
     k: &Kept,
     session: Option<u64>,
     overwrite: bool,
-) -> Result<(), SaveError> {
+) -> Result<String, SaveError> {
     let sav = k.sav.as_deref().ok_or(SaveError::Empty)?;
     let hash = md5_hex(sav);
     let to = SaveUpload {
@@ -309,18 +353,19 @@ fn send_save(
         session,
         overwrite,
     };
-    Ok(api.upload_save(&to, &k.file_name(), sav)?)
+    api.upload_save(&to, &k.file_name(), sav)?;
+    Ok(hash)
 }
 
 /// Puts RomM's save for a game on the card, once the card's own is backed up. A resume made
 /// before carries the old save and would put it back once loaded, so it is moved aside where
-/// the player can still pick it.
+/// the player can still pick it. Answers the hash of the save put there.
 fn fetch_save(
     api: &dyn SaveApi,
     root: &Path,
     k: &Kept,
     save_id: Option<u64>,
-) -> Result<(), SaveError> {
+) -> Result<String, SaveError> {
     let id = save_id.ok_or(SaveError::Empty)?;
     let bytes = api.save_content(id)?;
     if bytes.is_empty() {
@@ -336,7 +381,75 @@ fn fetch_save(
             .retire_resume(&stamp)
             .map_err(|e| SaveError::Card(e.to_string()))?;
     }
-    Ok(api.downloaded(id, &md5_hex(&bytes))?)
+    let hash = md5_hex(&bytes);
+    api.downloaded(id, &hash)?;
+    Ok(hash)
+}
+
+/// What each game's save was, by its hash, when the card's and RomM's last matched, for each
+/// server: a save that still hashes the same has not been played since, so RomM's newer one
+/// may replace it.
+#[derive(Debug, Default)]
+pub struct Ledger {
+    entries: Vec<(String, u64, String)>,
+    changed: bool,
+}
+
+impl Ledger {
+    pub fn path(root: &Path) -> PathBuf {
+        crate::root::saves_dir(root).join(LEDGER)
+    }
+
+    /// The card's ledger, or an empty one when there is none or it cannot be read: then every
+    /// save RomM would replace is asked about.
+    pub fn load(root: &Path) -> Ledger {
+        let text = std::fs::read_to_string(Ledger::path(root)).unwrap_or_default();
+        let entries = text
+            .lines()
+            .filter_map(|line| {
+                let mut f = line.split('\t');
+                let (server, id, hash) = (f.next()?, f.next()?, f.next()?);
+                Some((server.to_string(), id.parse().ok()?, hash.to_string()))
+            })
+            .collect();
+        Ledger {
+            entries,
+            changed: false,
+        }
+    }
+
+    pub fn matches(&self, server: &str, rom_id: u64, hash: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|(s, id, h)| s == server && *id == rom_id && h == hash)
+    }
+
+    pub fn set(&mut self, server: &str, rom_id: u64, hash: &str) {
+        if server.contains(['\t', '\n', '\r']) || self.matches(server, rom_id, hash) {
+            return;
+        }
+        self.entries
+            .retain(|(s, id, _)| !(s == server && *id == rom_id));
+        self.entries
+            .push((server.to_string(), rom_id, hash.to_string()));
+        self.changed = true;
+    }
+
+    /// Writes the ledger back when it changed. A ledger that cannot be written only makes the
+    /// next sync ask about more saves.
+    pub fn store(&self, root: &Path) {
+        if !self.changed {
+            return;
+        }
+        let text: String = self
+            .entries
+            .iter()
+            .map(|(s, id, h)| format!("{s}\t{id}\t{h}\n"))
+            .collect();
+        if let Err(e) = slot_store::atomic_write(&Ledger::path(root), text.as_bytes()) {
+            eprintln!("slot: romm: sync: ledger: {e}");
+        }
+    }
 }
 
 /// Copies the card's save for a game into `Saves/<SYS>/.romm-backup/<stem>.<stamp>.<ext>`, and

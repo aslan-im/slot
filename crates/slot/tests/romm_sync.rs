@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use slot::romm::api::PAGE;
 use slot::romm::sync::{
-    backup, game_of, library, parse_rfc3339, resolve, rfc3339, sync_saves, Library, SaveError,
-    BACKUP_DIR,
+    backup, game_of, library, md5_hex, parse_rfc3339, resolve, rfc3339, sync_saves, Ledger,
+    Library, SaveError, BACKUP_DIR, LEDGER,
 };
 use slot::romm::{
     ApiError, Choice, Conflict, Game, Negotiated, Page, RommConf, SaveApi, SaveUpload, Shelf,
@@ -234,7 +234,15 @@ fn op(action: SyncAction, rom_id: u64, save_id: Option<u64>) -> SyncOp {
         rom_id,
         save_id,
         server_updated_at: None,
+        server_content_hash: None,
     }
+}
+
+/// Records that the card's save of a game last matched RomM's when it was `bytes`.
+fn synced_before(root: &Path, rom_id: u64, bytes: &[u8]) {
+    let mut ledger = Ledger::load(root);
+    ledger.set(&paired().server, rom_id, &md5_hex(bytes));
+    ledger.store(root);
 }
 
 #[test]
@@ -282,6 +290,7 @@ fn a_save_only_on_the_card_goes_to_romm_in_grouts_slot() {
 #[test]
 fn a_newer_save_from_romm_is_backed_up_over_and_puts_the_resume_aside() {
     let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"OLD"))]);
+    synced_before(d.path(), 3, b"OLD");
     let rings: Vec<StateRing> = [Core::Mgba, Core::Armgba, Core::Gpsp]
         .into_iter()
         .map(|core| StateRing::new(d.path(), Platform::Gba, core, "Emerald (USA)"))
@@ -331,6 +340,7 @@ fn a_save_for_a_game_with_none_on_the_card_needs_no_backup() {
 #[test]
 fn a_failed_backup_leaves_the_cards_save_alone() {
     let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"OLD"))]);
+    synced_before(d.path(), 3, b"OLD");
     std::fs::write(d.path().join("Saves/GBA").join(BACKUP_DIR), b"in the way").unwrap();
     let api = romm()
         .answer(Some(5), vec![op(SyncAction::Download, 3, Some(7))])
@@ -348,6 +358,7 @@ fn a_failed_backup_leaves_the_cards_save_alone() {
 #[test]
 fn an_empty_save_from_romm_is_not_written() {
     let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"OLD"))]);
+    synced_before(d.path(), 3, b"OLD");
     let api = romm()
         .answer(None, vec![op(SyncAction::Download, 3, Some(7))])
         .content(7, b"");
@@ -408,6 +419,7 @@ fn keeping_the_cards_save_overwrites_romms_slot() {
     let api = romm();
     resolve(
         &api,
+        &paired(),
         d.path(),
         Core::Gambatte,
         &emerald_conflict(),
@@ -433,6 +445,7 @@ fn taking_romms_save_backs_up_the_cards_first() {
     let api = romm().content(9, b"ROMM3");
     resolve(
         &api,
+        &paired(),
         d.path(),
         Core::Gambatte,
         &emerald_conflict(),
@@ -457,6 +470,7 @@ fn taking_romms_save_without_a_backup_is_refused() {
     let api = romm().content(9, b"ROMM3");
     let done = resolve(
         &api,
+        &paired(),
         d.path(),
         Core::Gambatte,
         &emerald_conflict(),
@@ -597,6 +611,7 @@ fn romms_times_are_read_with_their_offsets() {
 #[test]
 fn a_sync_told_to_stop_touches_no_more_saves() {
     let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"OLD"))]);
+    synced_before(d.path(), 3, b"OLD");
     let api = romm()
         .answer(Some(5), vec![op(SyncAction::Download, 3, Some(7))])
         .content(7, b"NEWER");
@@ -607,6 +622,142 @@ fn a_sync_told_to_stop_touches_no_more_saves() {
         Some(b"OLD".to_vec())
     );
     assert_eq!(api.state().completed, vec![(5, 0, 0)]);
+}
+
+/// The card's save of a game RomM would replace, never matched with RomM's on this console.
+fn emerald_from_romm() -> (tempfile::TempDir, Fake) {
+    let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"OLD"))]);
+    let mut theirs = op(SyncAction::Download, 3, Some(7));
+    theirs.server_updated_at = Some("2026-01-02T03:04:05Z".into());
+    let api = romm().answer(Some(5), vec![theirs]).content(7, b"NEWER");
+    (d, api)
+}
+
+fn left_alone(d: &Path, api: &Fake) {
+    assert_eq!(
+        sav(d, Platform::Gba, "Emerald (USA)"),
+        Some(b"OLD".to_vec())
+    );
+    assert!(backups(d, "GBA").is_empty());
+    assert!(api.state().downloaded.is_empty());
+}
+
+#[test]
+fn a_save_from_romm_over_one_never_synced_here_is_a_conflict() {
+    let (d, api) = emerald_from_romm();
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
+    assert_eq!((synced.sent, synced.fetched, synced.failed), (0, 0, 0));
+    assert_eq!(synced.conflicts.len(), 1);
+    let c = &synced.conflicts[0];
+    assert_eq!(
+        (c.rom_id, c.save_id, c.stem.as_str()),
+        (3, 7, "Emerald (USA)")
+    );
+    assert_eq!(c.server_at, parse_rfc3339("2026-01-02T03:04:05Z"));
+    left_alone(d.path(), &api);
+    assert_eq!(api.state().completed, vec![(5, 0, 0)]);
+}
+
+#[test]
+fn a_save_played_since_it_last_matched_romms_is_a_conflict() {
+    let (d, api) = emerald_from_romm();
+    synced_before(d.path(), 3, b"EARLIER");
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
+    assert_eq!(synced.conflicts.len(), 1);
+    left_alone(d.path(), &api);
+}
+
+#[test]
+fn a_match_on_another_server_does_not_count_here() {
+    let (d, api) = emerald_from_romm();
+    let mut ledger = Ledger::load(d.path());
+    ledger.set("other.local", 3, &md5_hex(b"OLD"));
+    ledger.store(d.path());
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
+    assert_eq!(synced.conflicts.len(), 1);
+    left_alone(d.path(), &api);
+}
+
+#[test]
+fn a_card_already_holding_romms_save_is_only_reported() {
+    let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"OLD"))]);
+    let mut theirs = op(SyncAction::Download, 3, Some(7));
+    theirs.server_content_hash = Some(md5_hex(b"OLD"));
+    let api = romm().answer(None, vec![theirs]).content(7, b"OLD");
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
+    assert_eq!((synced.fetched, synced.failed), (0, 0));
+    assert!(synced.conflicts.is_empty());
+    assert!(backups(d.path(), "GBA").is_empty());
+    assert_eq!(api.state().downloaded, vec![(7, md5_hex(b"OLD"))]);
+    assert!(Ledger::load(d.path()).matches(&paired().server, 3, &md5_hex(b"OLD")));
+}
+
+#[test]
+fn a_save_sent_to_romm_may_be_replaced_by_its_next_one() {
+    let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"OLD"))]);
+    let api = romm().answer(Some(5), vec![op(SyncAction::Upload, 3, None)]);
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
+    assert_eq!(synced.sent, 1);
+    assert!(d.path().join("Saves").join(LEDGER).is_file());
+
+    let api = romm()
+        .answer(Some(6), vec![op(SyncAction::Download, 3, Some(7))])
+        .content(7, b"NEWER");
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
+    assert_eq!((synced.fetched, synced.conflicts.len()), (1, 0));
+    assert_eq!(
+        sav(d.path(), Platform::Gba, "Emerald (USA)"),
+        Some(b"NEWER".to_vec())
+    );
+    assert!(Ledger::load(d.path()).matches(&paired().server, 3, &md5_hex(b"NEWER")));
+}
+
+#[test]
+fn a_settled_conflict_counts_as_matched() {
+    for (choice, now) in [
+        (Choice::KeepLocal, b"CARD3".as_slice()),
+        (Choice::TakeRomm, b"ROMM3".as_slice()),
+    ] {
+        let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"CARD3"))]);
+        let api = romm().content(9, b"ROMM3");
+        resolve(
+            &api,
+            &paired(),
+            d.path(),
+            Core::Gambatte,
+            &emerald_conflict(),
+            choice,
+        )
+        .unwrap();
+        assert!(
+            Ledger::load(d.path()).matches(&paired().server, 3, &md5_hex(now)),
+            "{choice:?}"
+        );
+    }
+}
+
+#[test]
+fn a_ledger_keeps_one_hash_a_game_and_skips_what_it_cannot_read() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("Saves")).unwrap();
+    std::fs::write(
+        d.path().join("Saves").join(LEDGER),
+        "romm.local\t3\taaa\nbroken line\nromm.local\tx\tbbb\n",
+    )
+    .unwrap();
+    let mut ledger = Ledger::load(d.path());
+    assert!(ledger.matches("romm.local", 3, "aaa"));
+    ledger.set("romm.local", 3, "ccc");
+    ledger.set("bad\tserver", 4, "ddd");
+    ledger.store(d.path());
+    let again = Ledger::load(d.path());
+    assert!(!again.matches("romm.local", 3, "aaa"));
+    assert!(again.matches("romm.local", 3, "ccc"));
+    assert!(!again.matches("bad\tserver", 4, "ddd"));
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("Saves").join(LEDGER)).unwrap(),
+        "romm.local\t3\tccc\n"
+    );
 }
 
 mod worker {

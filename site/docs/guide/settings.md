@@ -109,6 +109,8 @@ A sync runs when slot starts, when Wi-Fi connects, after you eject a game and fr
 
 Before a save from RomM replaces yours, slot copies yours to `Saves/<system>/.romm-backup/`. If that copy fails, your save is left as it is. Your resume for that game is put aside, so it does not bring the old save back.
 
+A save from RomM replaces yours only if yours has not changed since it last matched RomM's on this console. slot keeps that record in `Saves/.romm-synced`. A save this console has never synced, such as one on a card that was used before Save Sync was on, is shown as a conflict instead.
+
 slot never settles a conflict on its own. Open Conflicts to see the game and when each save was written, then pick Keep Card Save, Take RomM Save or Skip. A skipped conflict comes back at the next sync.
 
 Save sync needs RomM 5.4.0 or later. A device paired before Save Sync existed has to pair again to be allowed to read and write saves: Sync Now then reads Pair Again.

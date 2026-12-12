@@ -658,7 +658,14 @@ fn saves_job(runner: &Runner, job: RommJob, back: Sender<Work>, tx: Sender<RommE
                 choice,
             } => {
                 let done = !stop.load(Ordering::SeqCst)
-                    && match resolve(saves(&conf).as_ref(), &root, gb_core, &conflict, choice) {
+                    && match resolve(
+                        saves(&conf).as_ref(),
+                        &conf,
+                        &root,
+                        gb_core,
+                        &conflict,
+                        choice,
+                    ) {
                         Ok(()) => true,
                         Err(e) => {
                             eprintln!("slot: romm: sync: {}: {e:?}", conflict.stem);

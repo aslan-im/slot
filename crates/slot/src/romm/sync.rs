@@ -87,7 +87,7 @@ pub fn library(api: &dyn SaveApi) -> Result<Library, ApiError> {
         let games = all.entry(shelf.platform).or_default();
         let mut seen = 0;
         loop {
-            let page = api.roms(&shelf, seen)?;
+            let page = api.roms(&shelf, seen, PAGE)?;
             let got = page.games.len();
             seen += got;
             games.extend(page.games);

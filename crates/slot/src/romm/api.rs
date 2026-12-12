@@ -126,20 +126,30 @@ pub trait Api: Send {
     fn delete_device(&self) -> Result<(), ApiError>;
 }
 
-/// A system in the RomM library that slot keeps saves for.
-#[derive(Clone, Debug, PartialEq)]
+/// A system in the RomM library that slot plays.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shelf {
     pub id: u64,
     pub platform: Platform,
+    /// RomM's name for it, to show.
+    pub name: String,
+    /// How many games RomM holds for it.
+    pub count: u64,
 }
 
 /// One game in the RomM library.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Game {
     pub id: u64,
     pub platform: Platform,
     pub fs_name: String,
     pub fs_name_no_ext: String,
+    /// RomM's name for it, to show: its title, or its file's name without the extension.
+    pub name: String,
+    /// The size of its file, in bytes, or 0 when RomM did not say.
+    pub size: u64,
+    /// Whether it is more than one file, which slot does not install.
+    pub multi: bool,
 }
 
 /// One page of a system's games, and how many it has in all.
@@ -193,7 +203,7 @@ pub struct SaveUpload<'a> {
 /// RomM's side of a save sync.
 pub trait SaveApi: Send {
     fn platforms(&self) -> Result<Vec<Shelf>, ApiError>;
-    fn roms(&self, shelf: &Shelf, offset: usize) -> Result<Page, ApiError>;
+    fn roms(&self, shelf: &Shelf, offset: usize, limit: usize) -> Result<Page, ApiError>;
     fn negotiate(&self, body: &serde_json::Value) -> Result<Negotiated, ApiError>;
     fn upload_save(&self, to: &SaveUpload, file_name: &str, bytes: &[u8]) -> Result<(), ApiError>;
     /// The saves RomM holds for a game in one slot.
@@ -225,6 +235,12 @@ pub fn parse_platforms(json: &str) -> Result<Vec<Shelf>, ApiError> {
             Some(Shelf {
                 id: p["id"].as_u64()?,
                 platform: platform_for(s("slug"), s("fs_slug"))?,
+                name: [s("display_name"), s("name"), s("slug")]
+                    .into_iter()
+                    .find(|n| !n.is_empty())
+                    .unwrap_or_default()
+                    .to_string(),
+                count: p["rom_count"].as_u64().unwrap_or(0),
             })
         })
         .collect())
@@ -238,11 +254,17 @@ pub fn parse_roms(json: &str, platform: Platform) -> Result<Page, ApiError> {
             .iter()
             .filter_map(|r| {
                 let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+                let fs_name_no_ext = s("fs_name_no_ext");
                 Some(Game {
                     id: r["id"].as_u64()?,
                     platform,
                     fs_name: Some(s("fs_name")).filter(|n| !n.is_empty())?,
-                    fs_name_no_ext: s("fs_name_no_ext"),
+                    name: Some(s("name"))
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| fs_name_no_ext.clone()),
+                    fs_name_no_ext,
+                    size: r["fs_size_bytes"].as_u64().unwrap_or(0),
+                    multi: r["has_multiple_files"].as_bool().unwrap_or(false),
                 })
             })
             .collect(),
@@ -294,9 +316,9 @@ pub fn slot_saves_path(rom_id: u64, slot: &str) -> String {
     format!("/api/saves?rom_id={rom_id}&slot={}", percent_encode(slot))
 }
 
-pub fn roms_path(platform_id: u64, offset: usize) -> String {
+pub fn roms_path(platform_id: u64, offset: usize, limit: usize) -> String {
     format!(
-        "/api/roms?platform_ids={platform_id}&limit={PAGE}&offset={offset}\
+        "/api/roms?platform_ids={platform_id}&limit={limit}&offset={offset}\
          &order_by=name&order_dir=asc&with_char_index=false&with_filter_values=false"
     )
 }
@@ -767,9 +789,9 @@ impl SaveApi for HttpApi {
         parse_platforms(&text(ok(self.get("/api/platforms")?)?)?)
     }
 
-    fn roms(&self, shelf: &Shelf, offset: usize) -> Result<Page, ApiError> {
+    fn roms(&self, shelf: &Shelf, offset: usize, limit: usize) -> Result<Page, ApiError> {
         parse_roms(
-            &text(ok(self.get(&roms_path(shelf.id, offset))?)?)?,
+            &text(ok(self.get(&roms_path(shelf.id, offset, limit))?)?)?,
             shelf.platform,
         )
     }

@@ -68,7 +68,7 @@ impl SaveApi for Fake {
         Ok(self.state().shelves.clone())
     }
 
-    fn roms(&self, shelf: &Shelf, offset: usize) -> Result<Page, ApiError> {
+    fn roms(&self, shelf: &Shelf, offset: usize, limit: usize) -> Result<Page, ApiError> {
         let mut state = self.state();
         state.pages.push((shelf.id, offset));
         let all: Vec<Game> = state
@@ -79,7 +79,7 @@ impl SaveApi for Fake {
             .collect();
         Ok(Page {
             total: all.len(),
-            games: all.into_iter().skip(offset).take(PAGE).collect(),
+            games: all.into_iter().skip(offset).take(limit).collect(),
         })
     }
 
@@ -149,6 +149,8 @@ fn game(id: u64, platform: Platform, fs_name: &str) -> Game {
         platform,
         fs_name: fs_name.into(),
         fs_name_no_ext: no_ext.into(),
+        name: no_ext.into(),
+        ..Default::default()
     }
 }
 
@@ -161,10 +163,12 @@ fn romm() -> Fake {
             Shelf {
                 id: 1,
                 platform: Platform::Gb,
+                ..Default::default()
             },
             Shelf {
                 id: 3,
                 platform: Platform::Gba,
+                ..Default::default()
             },
         ];
         s.games = vec![
@@ -493,6 +497,7 @@ fn only_game_boy_saves_are_synced() {
     api.state().shelves.push(Shelf {
         id: 9,
         platform: Platform::Gbav,
+        ..Default::default()
     });
     api.state()
         .games

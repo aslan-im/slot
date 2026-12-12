@@ -259,7 +259,7 @@ mod save_sync {
             r#"[{"id":1,"slug":"gba","fs_slug":"gba"},
                 {"id":2,"slug":"nes","fs_slug":"nes"},
                 {"id":3,"slug":"game-boy","fs_slug":"GB"},
-                {"id":4,"slug":"gbc","fs_slug":"gbc"},
+                {"id":4,"slug":"gbc","fs_slug":"gbc","display_name":"Game Boy Color","rom_count":12},
                 {"id":5,"slug":"nds","fs_slug":"nds"}]"#,
         )
         .unwrap();
@@ -268,15 +268,21 @@ mod save_sync {
             vec![
                 Shelf {
                     id: 1,
-                    platform: Platform::Gba
+                    platform: Platform::Gba,
+                    name: "gba".into(),
+                    count: 0,
                 },
                 Shelf {
                     id: 3,
-                    platform: Platform::Gb
+                    platform: Platform::Gb,
+                    name: "game-boy".into(),
+                    count: 0,
                 },
                 Shelf {
                     id: 4,
-                    platform: Platform::Gbc
+                    platform: Platform::Gbc,
+                    name: "Game Boy Color".into(),
+                    count: 12,
                 },
             ]
         );
@@ -287,21 +293,37 @@ mod save_sync {
     fn a_page_of_games_keeps_its_total() {
         let page = parse_roms(
             r#"{"items":[{"id":7,"fs_name":"Game (USA).gba","fs_name_no_ext":"Game (USA)"},
-                         {"id":8,"fs_name":""}],"total":501}"#,
+                         {"id":8,"fs_name":""},
+                         {"id":9,"name":"Pocket","fs_name":"P.gba","fs_name_no_ext":"P",
+                          "fs_size_bytes":4096,"has_multiple_files":true}],"total":501}"#,
             Platform::Gba,
         )
         .unwrap();
         assert_eq!(page.total, 501);
         assert_eq!(
             page.games,
-            vec![Game {
-                id: 7,
-                platform: Platform::Gba,
-                fs_name: "Game (USA).gba".into(),
-                fs_name_no_ext: "Game (USA)".into(),
-            }]
+            vec![
+                Game {
+                    id: 7,
+                    platform: Platform::Gba,
+                    fs_name: "Game (USA).gba".into(),
+                    fs_name_no_ext: "Game (USA)".into(),
+                    name: "Game (USA)".into(),
+                    size: 0,
+                    multi: false,
+                },
+                Game {
+                    id: 9,
+                    platform: Platform::Gba,
+                    fs_name: "P.gba".into(),
+                    fs_name_no_ext: "P".into(),
+                    name: "Pocket".into(),
+                    size: 4096,
+                    multi: true,
+                }
+            ]
         );
-        assert!(roms_path(1, 500).contains("platform_ids=1&limit=500&offset=500"));
+        assert!(roms_path(1, 500, 100).contains("platform_ids=1&limit=100&offset=500"));
     }
 
     #[test]

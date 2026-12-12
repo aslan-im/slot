@@ -3,7 +3,7 @@ use std::io::{Cursor, Read, Write};
 use slot::update::{
     check_with, clean_baseos, clock_is_wrong, install_baseos_with, install_with, newer,
     parse_baseos, parse_release, read_counted, stage, verify, wifi_conf, will_apply, Device, Kind,
-    Release, Running, Stoppable, Ticket, UpdateEvent, UpdateFail,
+    Release, Running, Stoppable, Ticket, UpdateEvent, UpdateFail, LATEST,
 };
 
 const DIGEST: &str = "e78b2771abbc41a07774fe870e08d3d870c1a06c6db42a1d799626190156aba5";
@@ -167,7 +167,7 @@ fn parse_release_reads_the_version_url_and_digest() {
     assert_eq!(r.version, "1.11.0");
     assert_eq!(
         r.url,
-        "https://github.com/pvaibhav/slot/releases/download/v1.11.0/slot-v1.11.0-h700.zip"
+        "https://github.com/aslan-im/slot/releases/download/v1.11.0/slot-v1.11.0-h700.zip"
     );
     assert_eq!(r.size, 6919551);
     assert_eq!(&r.sha256[..2], &[0xe7, 0x8b]);
@@ -225,7 +225,7 @@ fn a_fork_release_is_found_in_this_forks_releases() {
     assert_eq!(release.version, "1.14.0-pvaibhav.1");
     assert_eq!(
         release.url,
-        "https://github.com/pvaibhav/slot/releases/download/v1.14.0-pvaibhav.1/slot-v1.14.0-pvaibhav.1-h700.zip"
+        "https://github.com/aslan-im/slot/releases/download/v1.14.0-pvaibhav.1/slot-v1.14.0-pvaibhav.1-h700.zip"
     );
 }
 
@@ -387,6 +387,51 @@ fn a_check_reports_a_newer_release() {
     }
     assert_eq!(
         check_with(now, &mut fetch, slot_only("1.11.0")),
+        UpdateEvent::UpToDate
+    );
+}
+
+#[test]
+fn the_fork_never_asks_pvaibhavs_slot_releases() {
+    let json = both_json();
+    let mut asked = Vec::new();
+    let mut fetch = |url: &str| {
+        asked.push(url.to_string());
+        Ok(json.clone().into_bytes())
+    };
+    let event = check_with(
+        u64::MAX / 2,
+        &mut fetch,
+        Running {
+            slot: "1.10.0",
+            baseos: Some(("rgsp", "1.3.0")),
+        },
+    );
+    assert_eq!(
+        asked,
+        ["https://github.com/aslan-im/slot/releases/latest/download/versions.json"]
+    );
+    let UpdateEvent::Available(offers) = event else {
+        panic!("got {event:?}");
+    };
+    assert_eq!(offers.len(), 2);
+    assert!(offers[0]
+        .url
+        .starts_with("https://github.com/aslan-im/slot/releases/download/"));
+    assert!(offers[1]
+        .url
+        .starts_with("https://github.com/pvaibhav/BaseOS/releases/download/"));
+    assert!(!LATEST.contains("pvaibhav"));
+    let source = include_str!("../src/update.rs");
+    assert!(!source.contains("github.com/pvaibhav/slot"));
+    assert!(!source.contains("github.com/slot-cfw/slot"));
+}
+
+#[test]
+fn a_fork_without_a_release_is_up_to_date() {
+    let mut fetch = |_: &str| Err(UpdateFail::NoRelease);
+    assert_eq!(
+        check_with(u64::MAX / 2, &mut fetch, slot_only("1.16.0-pvaibhav.2")),
         UpdateEvent::UpToDate
     );
 }
@@ -762,7 +807,7 @@ fn parse_release_gives_the_ds_plus_its_own_zip() {
     assert_eq!(r.version, "1.11.0");
     assert_eq!(
         r.url,
-        "https://github.com/pvaibhav/slot/releases/download/v1.11.0/slot-v1.11.0-rgdsplus.zip"
+        "https://github.com/aslan-im/slot/releases/download/v1.11.0/slot-v1.11.0-rgdsplus.zip"
     );
     assert_eq!(r.size, 8000000);
     assert_eq!(&r.sha256[..2], &[0xaa, 0x8b]);

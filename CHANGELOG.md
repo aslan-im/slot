@@ -13,6 +13,10 @@
 - A game got from RomM that slot's own label art has nothing for, such as a fan translation, takes its RomM cover as its label.
 - The save sync and the library are ported from [unslot](https://github.com/cloudwithax/unslot) by cloudwithax (GPL-3.0).
 
+### Updates
+
+- Check for Updates looks only at [aslan-im/slot](https://github.com/aslan-im/slot)'s releases, so it no longer replaces this build with pvaibhav's, which has no RomM. While this fork has no release, it says slot is up to date, and BaseOS is not offered either.
+
 ### Labels
 
 - A fan translation, a hack or a trimmed dump that slot's label art does not know by its checksum takes the label of the game it was made from. Fetch Missing Art and `Labels/Artwork.pack` look for that game first by the game code in a GBA cart's header, then by the title in the file name. So `Jimmy Neutron vs Jimmy Negatron.gba` gets its label, though No-Intro calls the game "The Adventures of Jimmy Neutron Boy Genius vs. Jimmy Negatron".

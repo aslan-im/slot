@@ -79,9 +79,11 @@ This fork has no releases. Build it and put it on your device yourself:
   machine is already arm64 Linux.
 - `task deploy:device` builds it with its cores and pushes it onto a device over adb.
 
-> [!WARNING]
-> **System > Check for Updates** installs pvaibhav's releases. They do not have this fork's
-> features, so an update replaces this build with one without RomM.
+> [!NOTE]
+> **System > Check for Updates** looks only at this fork's releases, never at pvaibhav's or
+> upstream's, which have none of its features. While this fork has no release, it says slot is up
+> to date: update this build by hand. BaseOS is updated only when a release of this fork names a
+> BaseOS version.
 
 ---
 

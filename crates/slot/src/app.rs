@@ -15615,6 +15615,7 @@ impl App {
                         "Free some space, then try again.",
                     ),
                     UpdateFail::Rejected(why) => ("BaseOS refused the update", why.as_str()),
+                    UpdateFail::NoRelease => ("No release to update to", retry),
                 };
                 (title.into(), detail.into())
             }

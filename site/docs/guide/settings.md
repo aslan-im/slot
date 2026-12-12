@@ -143,7 +143,7 @@ slot keeps the last whole library it read in `Cache/romm-library.json`. The list
 | Nickname | Up to 29 letters | The device's name | The name other players see when you host a link |
 | Lid Power Off | 1, 3, 5, 10, 15, 30 min | 3 min | How long slot sleeps before powering off |
 | Battery Display | Both, Icon, Percentage | Both | Whether the battery shows as an icon, a percentage or both |
-| Check for Updates | | | Downloads and installs a new version of slot |
+| Check for Updates | | | Downloads and installs a new release of this fork of slot. While the fork has no release, it says slot is up to date |
 | About | | | Your device's sticker, with the version of slot and more. Press <kbd>X</kbd> to restart |
 
 ## The in-game menu

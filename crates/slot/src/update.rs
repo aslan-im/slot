@@ -53,6 +53,8 @@ pub enum UpdateFail {
     Bad,
     Space,
     Rejected(String),
+    /// The release feed answered 404: this fork has published no release yet.
+    NoRelease,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -317,11 +319,15 @@ impl<R: Read> Read for Stoppable<R> {
 }
 
 pub const WIFI_CONF: &str = "Config/wifi.conf";
-// This fork's releases carry their own versions.json, so updates never cross over to
-// upstream's builds.
-pub const LATEST: &str = "https://github.com/pvaibhav/slot/releases/latest/download/versions.json";
-const RELEASES: &str = "https://github.com/pvaibhav/slot/releases/download";
+// aslan-im/slot's releases carry their own versions.json, so updates never cross over to
+// pvaibhav's or upstream's builds, which have none of this fork's features. Until aslan-im
+// publishes a release the feed is a 404, and a check says slot is up to date.
+pub const LATEST: &str = "https://github.com/aslan-im/slot/releases/latest/download/versions.json";
+const RELEASES: &str = "https://github.com/aslan-im/slot/releases/download";
+// The version suffix of the tags this fork inherited from pvaibhav, such as 1.16.0-pvaibhav.2.
 const FORK: &str = "pvaibhav";
+// BaseOS is pvaibhav's, not a fork of it. Only a BaseOS named in this fork's versions.json is
+// offered; this is just where its file is downloaded from.
 const BASEOS_RELEASES: &str = "https://github.com/pvaibhav/BaseOS/releases/download";
 
 #[derive(Debug, Clone, Copy)]
@@ -378,6 +384,7 @@ pub fn check_with(
     }
     let body = match fetch(LATEST).and_then(|b| String::from_utf8(b).map_err(|_| UpdateFail::Bad)) {
         Ok(body) => body,
+        Err(UpdateFail::NoRelease) => return UpdateEvent::UpToDate,
         Err(e) => return UpdateEvent::Failed(e),
     };
     let device = Device::of_target(running.baseos.map_or("", |(target, _)| target));
@@ -684,7 +691,7 @@ fn run(root: &Path, job: &UpdateJob, ticket: &Ticket, tx: &Sender<UpdateEvent>) 
             let version = crate::baseos::var("BASEOS_VERSION");
             check_with(
                 now_unix(),
-                &mut |url| fetch(url, API_TIMEOUT, &mut |_| {}),
+                &mut |url| fetch_feed(url, API_TIMEOUT),
                 Running {
                     slot: crate::build_info::Build::current().version,
                     baseos: target.as_deref().zip(version.as_deref()),
@@ -796,13 +803,19 @@ fn fetch_until(
     )
 }
 
-pub(crate) fn fetch(
-    url: &str,
-    timeout: Duration,
-    report: &mut dyn FnMut(u64),
-) -> Result<Vec<u8>, UpdateFail> {
-    let mut body = open(url, timeout, DOWNLOAD_LIMIT)?;
-    read_counted(&mut body, DOWNLOAD_LIMIT, report)
+/// The body of `url`, where a 404 is `NoRelease`: GitHub answers so for `releases/latest` of a
+/// repository without a release.
+fn fetch_feed(url: &str, timeout: Duration) -> Result<Vec<u8>, UpdateFail> {
+    let response = agent(timeout).get(url).call().map_err(|e| match e {
+        ureq::Error::StatusCode(404) => UpdateFail::NoRelease,
+        e => request_fail(&e),
+    })?;
+    let mut body = response
+        .into_body()
+        .into_with_config()
+        .limit(DOWNLOAD_LIMIT)
+        .reader();
+    read_counted(&mut body, DOWNLOAD_LIMIT, &mut |_| {})
 }
 
 fn open_range(url: &str, from: u64, to: u64) -> Result<impl Read, UpdateFail> {

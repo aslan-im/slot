@@ -213,3 +213,18 @@ fn no_pack_a_pack_without_the_rom_or_a_damaged_pack_leaves_the_cart_unlabelled()
         assert!(!dir.path().join("Labels/GBC").exists(), "{case}");
     }
 }
+
+#[test]
+fn a_translation_the_pack_does_not_know_takes_the_label_of_the_game_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let stem = "Sonic Advance 3 (USA) [T+Rus]";
+    let rom = dir.path().join(format!("Games/GBA/{stem}.gba"));
+    std::fs::create_dir_all(rom.parent().unwrap()).unwrap();
+    std::fs::write(&rom, b"a patched dump no dat lists").unwrap();
+    let jpeg = build::cart_label_jpeg(&image_bytes(1000, 574), Platform::Gba).unwrap();
+    // Sonic Advance 3 (USA), the dump the translation was made from.
+    write_pack(dir.path(), vec![(0x49DD_A5E6, jpeg)]);
+    let cart = Cart { rom, ..cart(stem) };
+    let label = from_pack(dir.path(), &cart).unwrap().unwrap();
+    assert_eq!(label, dir.path().join(format!("Labels/GBA/{stem}.png")));
+}

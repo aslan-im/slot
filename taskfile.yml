@@ -262,6 +262,21 @@ tasks:
           "$tmp/Game%20Boy.dat" "$tmp/Game%20Boy%20Color.dat" "$tmp/Game%20Boy%20Advance.dat" \
           > crates/slot-labels/data/launchbox.tsv
 
+  labels:names:
+    desc: Rebuild the No-Intro names table a cart falls back to when its checksum names no dump
+    cmds:
+      - |
+        set -euo pipefail
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+        dat=https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/no-intro
+        for p in Game%20Boy Game%20Boy%20Color Game%20Boy%20Advance; do
+          curl -fsSL -o "$tmp/$p.dat" "$dat/Nintendo%20-%20$p.dat"
+        done
+        cargo run --release -q -p slot-labels --example names-table -- \
+          "$tmp/Game%20Boy.dat" "$tmp/Game%20Boy%20Color.dat" "$tmp/Game%20Boy%20Advance.dat" \
+          > crates/slot-labels/data/nointro.tsv
+
   labels:pack:
     desc: Build the optional dist-device/Artwork.pack from the LaunchBox index, CACHE keeps downloads
     vars:

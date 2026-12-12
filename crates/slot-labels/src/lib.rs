@@ -1,11 +1,16 @@
 //! Missing cartridge labels from `Labels/Artwork.pack`, prepared on a caller's worker thread. A
-//! ROM's checksum finds its label in the pack, so this works with no network at all. Carts the
+//! ROM's checksum finds its label in the pack, so this works with no network at all; a ROM whose
+//! checksum names no dump, such as a translation, falls back to the dumps its filename's title
+//! names. Carts the
 //! pack does not know are left for the Network menu's Fetch Missing Art.
 mod artwork;
 mod catalog;
 pub mod cheats;
+mod names;
 mod pack;
 mod source;
+
+pub use names::crcs_by_name;
 
 /// What the examples need to build the LaunchBox index and the packs the way the device reads
 /// them.
@@ -94,7 +99,7 @@ pub fn from_pack(root: &Path, cart: &Cart) -> Result<Option<PathBuf>, Error> {
         return Ok(None);
     }
     let crc = catalog::crc32(&cart.rom)?;
-    let label = pack::find(&pack, pack::ARTWORK, crc)
+    let label = find_by_crc_or_name(&pack, crc, cart)
         .map_err(Error::from)
         .and_then(|image| image.map(|i| artwork::fit(&i, cart.platform)).transpose());
     match label {
@@ -108,6 +113,19 @@ pub fn from_pack(root: &Path, cart: &Cart) -> Result<Option<PathBuf>, Error> {
             Ok(None)
         }
     }
+}
+
+/// The pack's image for a dump, else for the first dump the cart's title names that it holds.
+fn find_by_crc_or_name(pack: &Path, crc: u32, cart: &Cart) -> std::io::Result<Option<Vec<u8>>> {
+    if let Some(image) = pack::find(pack, pack::ARTWORK, crc)? {
+        return Ok(Some(image));
+    }
+    for other in crcs_by_name(cart.platform, &cart.stem) {
+        if let Some(image) = pack::find(pack, pack::ARTWORK, other)? {
+            return Ok(Some(image));
+        }
+    }
+    Ok(None)
 }
 
 fn publish(target: &Path, bytes: &[u8]) -> Result<(), Error> {

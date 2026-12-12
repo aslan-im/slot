@@ -161,7 +161,13 @@ fn label_for(
     let Ok(crc) = rom::cached_crc(root, &cart.rom) else {
         return Ok(None);
     };
-    let Some(entry) = index.get(crc) else {
+    // A translation or a hack has a checksum no dump has: take the art of the game its name names.
+    let found = index.get(crc).or_else(|| {
+        slot_labels::crcs_by_name(cart.platform, &cart.stem)
+            .into_iter()
+            .find_map(|other| index.get(other))
+    });
+    let Some(entry) = found else {
         return Ok(None);
     };
     for k in [kind, other(kind)] {

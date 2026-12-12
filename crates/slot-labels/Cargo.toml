@@ -30,3 +30,7 @@ path = "examples/artwork-pack.rs"
 [[example]]
 name = "cheats-pack"
 path = "examples/cheats-pack.rs"
+
+[[example]]
+name = "names-table"
+path = "examples/names-table.rs"

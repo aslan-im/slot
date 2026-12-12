@@ -10,6 +10,7 @@ use slot_store::{scan, Cart, Core, Platform};
 use super::api::{version_ok, Api, ApiError, Cancel, Install, Outcome, Pending, Poll, SaveApi};
 use super::conf::RommConf;
 use super::install::{free_space, install, Finished, Stopped};
+use super::library::{fetch, Library};
 use super::socket::{dial, Push, Source};
 use super::sync::{resolve, sync_saves, Choice, Conflict, Synced};
 use crate::art::jobs::{fetch_one, load_art_index};
@@ -23,6 +24,12 @@ const TRIES_SPENT: &str = "Download kept failing";
 const ROM_GONE: &str = "Game is gone from the server";
 const INSTALLS_OFF: &str = "Installs off on server";
 const NO_PERMISSIONS: &str = "Pairing lacks permissions";
+
+/// The start of the id of a game the player asked for from the library, not RomM's queue.
+const GET: &str = "get-";
+const GOT_STOPPED: &str = "Stopped";
+const GOT_OFFLINE: &str = "Could not reach RomM";
+const GOT_UNPAIRED: &str = "Pair again";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RommJob {
@@ -43,6 +50,13 @@ pub enum RommJob {
         gb_core: Core,
         conflict: Conflict,
         choice: Choice,
+    },
+    /// Reads the library: the one kept on the card first, then RomM's.
+    Library(RommConf),
+    /// Puts a game of the library on the card.
+    Get {
+        conf: RommConf,
+        rom_id: u64,
     },
 }
 
@@ -80,6 +94,19 @@ pub enum RommEvent {
     Resolved {
         conflict: Conflict,
         done: bool,
+    },
+    /// The library so far: the one kept on the card, then RomM's as its pages come.
+    Library(Library),
+    LibraryFailed(ApiError),
+    /// A game asked for from the library started coming, or could not, as another was.
+    Getting {
+        rom_id: u64,
+        started: bool,
+    },
+    /// How a game asked for from the library ended.
+    Got {
+        rom_id: u64,
+        outcome: Outcome,
     },
 }
 
@@ -137,6 +164,8 @@ pub struct Task {
     cancel: Cancel,
     root: PathBuf,
     label: Label,
+    /// Whether RomM is told how it went: only for games from its queue.
+    report: bool,
 }
 
 impl Task {
@@ -156,6 +185,9 @@ impl Task {
             (&done.outcome, &done.stem, done.platform)
         {
             self.announce(platform, stem, emit);
+        }
+        if !self.report {
+            return Ok(done);
         }
         match self.api.report(&self.req.id, &done.outcome) {
             Ok(()) => Ok(done),
@@ -191,6 +223,7 @@ pub struct Runner {
     dial: Dial,
     saves: MakeSaveApi,
     sync_stop: Arc<AtomicBool>,
+    browse_stop: Arc<AtomicBool>,
     link: Option<Link>,
     active: Option<Active>,
     tries: HashMap<String, u8>,
@@ -209,6 +242,7 @@ impl Runner {
             dial: Arc::new(|_| Err(ApiError::Offline)),
             saves: Arc::new(super::api::sync_api),
             sync_stop: Arc::default(),
+            browse_stop: Arc::default(),
             link: None,
             active: None,
             tries: HashMap::new(),
@@ -341,7 +375,7 @@ impl Runner {
         let held = |id: &str| list.iter().any(|r| r.id == id);
         self.tries.retain(|id, _| held(id));
         if let Some(active) = &self.active {
-            if !held(&active.id) {
+            if !held(&active.id) && !active.id.starts_with(GET) {
                 active.cancel.set();
             }
             return None;
@@ -359,6 +393,32 @@ impl Runner {
             cancel,
             root: self.root.clone(),
             label: self.label,
+            report: true,
+        })
+    }
+
+    /// A game of the library to put on the card, unless one is coming already.
+    pub fn get(&mut self, conf: &RommConf, rom_id: u64) -> Option<Task> {
+        if self.active.is_some() || !conf.paired() {
+            return None;
+        }
+        let req = Install {
+            id: format!("{GET}{rom_id}"),
+            rom_id,
+            file_ids: vec![],
+        };
+        let cancel = Cancel::new(self.halt.clone());
+        self.active = Some(Active {
+            id: req.id.clone(),
+            cancel: cancel.clone(),
+        });
+        Some(Task {
+            req,
+            api: (self.make)(conf),
+            cancel,
+            root: self.root.clone(),
+            label: self.label,
+            report: false,
         })
     }
 
@@ -391,6 +451,22 @@ impl Runner {
         emit: &mut dyn FnMut(RommEvent),
     ) -> bool {
         self.active = None;
+        if let Some(rom_id) = id.strip_prefix(GET).and_then(|n| n.parse().ok()) {
+            let outcome = match result {
+                Ok(done) => done.outcome,
+                Err(Stopped::Cancelled) => Outcome::Failed(GOT_STOPPED.into()),
+                Err(Stopped::Offline | Stopped::Transient) => Outcome::Failed(GOT_OFFLINE.into()),
+                Err(Stopped::Lost(ApiError::Unauthorized)) => {
+                    if self.link.is_some() {
+                        self.unpair(emit);
+                    }
+                    Outcome::Failed(GOT_UNPAIRED.into())
+                }
+                Err(Stopped::Lost(_)) => Outcome::Failed(ROM_GONE.into()),
+            };
+            emit(RommEvent::Got { rom_id, outcome });
+            return true;
+        }
         let again = matches!(result, Ok(_) | Err(Stopped::Cancelled));
         self.owed |= !again;
         match result {
@@ -494,6 +570,7 @@ enum Work {
     Ran(String, Result<Finished, Stopped>),
     Feed(u64, Feed),
     SavesDone,
+    LibraryDone,
 }
 
 enum Feed {
@@ -571,6 +648,7 @@ struct Queue {
     events: Receiver<RommEvent>,
     halt: Arc<AtomicBool>,
     sync_stop: Arc<AtomicBool>,
+    browse_stop: Arc<AtomicBool>,
 }
 
 impl RommJobs for Queue {
@@ -578,6 +656,10 @@ impl RommJobs for Queue {
         if matches!(job, RommJob::Stop | RommJob::Disconnect(_)) {
             self.halt.store(true, Ordering::SeqCst);
             self.sync_stop.store(true, Ordering::SeqCst);
+            self.browse_stop.store(true, Ordering::SeqCst);
+        }
+        if matches!(job, RommJob::Library(_)) {
+            self.browse_stop.store(false, Ordering::SeqCst);
         }
         if matches!(job, RommJob::Sync { .. } | RommJob::Resolve { .. }) {
             self.sync_stop.store(false, Ordering::SeqCst);
@@ -609,12 +691,14 @@ pub fn spawn(mut runner: Runner) -> Box<dyn RommJobs> {
     let halt: Arc<AtomicBool> = Arc::default();
     runner.halt = halt.clone();
     let sync_stop = runner.sync_stop.clone();
+    let browse_stop = runner.browse_stop.clone();
     std::thread::spawn(move || work(runner, back, rx, tx));
     Box::new(Queue {
         jobs,
         events,
         halt,
         sync_stop,
+        browse_stop,
     })
 }
 
@@ -680,6 +764,57 @@ fn saves_job(runner: &Runner, job: RommJob, back: Sender<Work>, tx: Sender<RommE
     });
 }
 
+/// Reads the library on its own thread: the copy on the card at once, then RomM's. Pages are
+/// shown as they come only when there is no copy, so a whole list is not swapped for a part.
+fn library_job(runner: &Runner, conf: RommConf, back: Sender<Work>, tx: Sender<RommEvent>) {
+    let (saves, root, stop) = (
+        runner.saves.clone(),
+        runner.root.clone(),
+        runner.browse_stop.clone(),
+    );
+    std::thread::spawn(move || {
+        let send = |e: RommEvent| {
+            let _ = tx.send(e);
+        };
+        let kept = Library::load(&root, &conf.server);
+        if let Some(lib) = &kept {
+            send(RommEvent::Library(lib.clone()));
+        }
+        let api = saves(&conf);
+        let halted = || stop.load(Ordering::SeqCst);
+        let mut seen = |lib: &Library| {
+            if kept.is_none() && !lib.complete {
+                send(RommEvent::Library(lib.clone()));
+            }
+        };
+        match fetch(api.as_ref(), &conf.server, unix_now(), &mut seen, &halted) {
+            Ok(lib) if lib.complete => {
+                eprintln!(
+                    "slot: romm: library: {} systems, {} games",
+                    lib.shelves.len(),
+                    lib.games.len()
+                );
+                if let Err(e) = lib.store(&root) {
+                    eprintln!("slot: romm: library: keep: {e}");
+                }
+                send(RommEvent::Library(lib));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("slot: romm: library: {e:?}");
+                send(RommEvent::LibraryFailed(e));
+            }
+        }
+        let _ = back.send(Work::LibraryDone);
+    });
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
 fn begin(task: Task, back: Sender<Work>, tx: Sender<RommEvent>) {
     std::thread::spawn(move || {
         let id = task.id().to_string();
@@ -704,6 +839,7 @@ fn work(mut runner: Runner, back: Sender<Work>, rx: Receiver<Work>, tx: Sender<R
     let mut line = Line::new(runner.dial.clone(), runner.halt.clone(), back.clone());
     let mut live = false;
     let mut saving = false;
+    let mut browsing = false;
     let mut saves_later: VecDeque<RommJob> = VecDeque::new();
     loop {
         let job = match later.pop_front() {
@@ -767,6 +903,26 @@ fn work(mut runner: Runner, back: Sender<Work>, rx: Receiver<Work>, tx: Sender<R
                     saves_job(&runner, job, back.clone(), tx.clone());
                 }
             }
+            Work::Job(RommJob::Library(conf)) => {
+                if !browsing {
+                    browsing = true;
+                    library_job(&runner, conf, back.clone(), tx.clone());
+                }
+            }
+            Work::LibraryDone => browsing = false,
+            Work::Job(RommJob::Get { conf, rom_id }) => match runner.get(&conf, rom_id) {
+                Some(task) => {
+                    emit(RommEvent::Getting {
+                        rom_id,
+                        started: true,
+                    });
+                    begin(task, back.clone(), tx.clone());
+                }
+                None => emit(RommEvent::Getting {
+                    rom_id,
+                    started: false,
+                }),
+            },
             Work::SavesDone => match saves_later.pop_front() {
                 Some(job) => saves_job(&runner, job, back.clone(), tx.clone()),
                 None => saving = false,

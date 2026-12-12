@@ -65,6 +65,7 @@ pub mod print_scene;
 pub mod resample;
 pub mod rewind;
 pub mod romm;
+pub mod romm_browse;
 pub mod root;
 pub mod screen;
 mod seals;

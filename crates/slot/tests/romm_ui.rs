@@ -209,6 +209,7 @@ fn paired_page_shows_status_server_disconnect() {
         [
             QuickRow::RommStatus,
             QuickRow::RommPairedServer,
+            QuickRow::RommLibrary,
             QuickRow::RommSaveSync,
             QuickRow::RommDisconnect,
         ]
@@ -895,4 +896,241 @@ fn turning_save_sync_off_drops_the_conflicts() {
     press(&mut a, Btn::A);
     assert!(!a.romm.saves);
     assert!(!shown(&a, &QuickRow::ROMM).contains(&QuickRow::RommConflicts));
+}
+
+mod library {
+    use super::*;
+    use slot::romm::{Game, Library, Outcome, Shelf};
+    use slot::romm_browse::{GETTING, LOADING, MULTI_FILE, OFFLINE, ON_CARD, PAIR_AGAIN, SEARCH};
+
+    fn game(id: u64, name: &str, file: &str, size: u64, multi: bool) -> Game {
+        Game {
+            id,
+            platform: Platform::Gba,
+            name: name.into(),
+            fs_name: file.into(),
+            fs_name_no_ext: file.rsplit_once('.').unwrap().0.into(),
+            size,
+            multi,
+        }
+    }
+
+    /// RomM's Advance games: Emerald, which the card holds, one in many files, and Quest.
+    fn library() -> Library {
+        Library {
+            server: "romm.local".into(),
+            shelves: vec![Shelf {
+                id: 3,
+                platform: Platform::Gba,
+                name: "Game Boy Advance".into(),
+                count: 3,
+            }],
+            games: vec![
+                game(1, "Emerald", "Emerald.gba", 16 << 20, false),
+                game(2, "Pair", "Pair.gba", 4096, true),
+                game(3, "Quest", "Quest.gba", 8192, false),
+            ],
+            at: 0,
+            complete: true,
+        }
+    }
+
+    fn opened() -> (TempDir, App, Script) {
+        let (d, mut a) = booted();
+        pair(&mut a);
+        let script = scripted(&mut a);
+        open_at(&mut a, QuickRow::RommLibrary);
+        press(&mut a, Btn::A);
+        (d, a, script)
+    }
+
+    fn told(a: &mut App, script: &Script, event: RommEvent) {
+        script.events.lock().unwrap().push(event);
+        pump(a);
+    }
+
+    fn lines(a: &App) -> Vec<(String, Option<String>)> {
+        a.network_screen()
+            .unwrap()
+            .lines
+            .into_iter()
+            .map(|l| (l.label, l.value))
+            .collect()
+    }
+
+    fn picked(a: &App) -> (String, Option<String>) {
+        let screen = a.network_screen().unwrap();
+        let l = &screen.lines[screen.selected];
+        (l.label.clone(), l.value.clone())
+    }
+
+    fn line(label: &str, value: Option<&str>) -> (String, Option<String>) {
+        (label.to_string(), value.map(str::to_string))
+    }
+
+    #[test]
+    fn the_library_row_asks_for_the_library_and_shows_its_systems() {
+        let (_d, mut a, script) = opened();
+        assert!(
+            matches!(a.phase(), Phase::RommShelves { at: 0 }),
+            "{:?}",
+            a.phase()
+        );
+        assert!(script
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|j| matches!(j, RommJob::Library(c) if c.server == "romm.local")));
+        assert_eq!(a.network_screen().unwrap().message, Some(LOADING));
+        assert_eq!(a.network_action(), None);
+        told(&mut a, &script, RommEvent::Library(library()));
+        assert_eq!(lines(&a), vec![line("Game Boy Advance", Some("3 Games"))]);
+        assert_eq!(a.network_screen().unwrap().message, None);
+        assert_eq!(a.network_action(), Some("Open"));
+    }
+
+    #[test]
+    fn a_library_that_cannot_be_read_says_why() {
+        let (_d, mut a, script) = opened();
+        told(&mut a, &script, RommEvent::LibraryFailed(ApiError::Offline));
+        assert_eq!(a.network_screen().unwrap().message, Some(OFFLINE));
+        told(
+            &mut a,
+            &script,
+            RommEvent::LibraryFailed(ApiError::Unauthorized),
+        );
+        assert_eq!(a.network_screen().unwrap().message, Some(PAIR_AGAIN));
+    }
+
+    #[test]
+    fn a_system_lists_its_games_under_the_search() {
+        let (_d, mut a, script) = opened();
+        told(&mut a, &script, RommEvent::Library(library()));
+        press(&mut a, Btn::A);
+        assert!(
+            matches!(
+                a.phase(),
+                Phase::RommGames {
+                    platform: Platform::Gba,
+                    at: 1,
+                    ..
+                }
+            ),
+            "{:?}",
+            a.phase()
+        );
+        assert_eq!(
+            lines(&a),
+            vec![
+                line(SEARCH, None),
+                line("Emerald", Some(ON_CARD)),
+                line("Pair", Some(MULTI_FILE)),
+                line("Quest", Some("8 KB")),
+            ]
+        );
+        assert_eq!(picked(&a), line("Emerald", Some(ON_CARD)));
+        assert_eq!(a.network_action(), None, "Emerald is on the card");
+        let scroll = a.network_screen().unwrap().scroll;
+        assert_eq!(scroll, Some((1, 4)));
+    }
+
+    #[test]
+    fn a_game_is_got_once_and_shows_how_it_went() {
+        let (_d, mut a, script) = opened();
+        told(&mut a, &script, RommEvent::Library(library()));
+        press(&mut a, Btn::A);
+        press(&mut a, Btn::Down);
+        assert_eq!(a.network_action(), None, "Pair is many files");
+        press(&mut a, Btn::Down);
+        assert_eq!(a.network_action(), Some("Get"));
+        press(&mut a, Btn::A);
+        press(&mut a, Btn::A);
+        let gets = |s: &Script| {
+            s.asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|j| matches!(j, RommJob::Get { rom_id: 3, .. }))
+                .count()
+        };
+        assert_eq!(gets(&script), 1);
+        assert_eq!(picked(&a), line("Quest", Some(GETTING)));
+        assert_eq!(a.network_action(), None);
+        told(
+            &mut a,
+            &script,
+            RommEvent::Got {
+                rom_id: 3,
+                outcome: Outcome::Failed("Could not reach RomM".into()),
+            },
+        );
+        assert_eq!(picked(&a), line("Quest", Some("Could not reach RomM")));
+        assert_eq!(a.network_action(), Some("Get"));
+        press(&mut a, Btn::A);
+        assert_eq!(gets(&script), 2);
+    }
+
+    #[test]
+    fn a_search_narrows_the_games_and_b_goes_back_a_page_at_a_time() {
+        let (_d, mut a, script) = opened();
+        told(&mut a, &script, RommEvent::Library(library()));
+        press(&mut a, Btn::A);
+        press(&mut a, Btn::Up);
+        assert_eq!(a.network_action(), Some("Search"));
+        press(&mut a, Btn::A);
+        assert_eq!(a.keyboard_for(), Some(&KeyboardFor::RommSearch));
+        press(&mut a, Btn::A);
+        press(&mut a, Btn::Start);
+        assert!(a.keyboard().is_none());
+        assert_eq!(
+            lines(&a),
+            vec![line(SEARCH, Some("q")), line("Quest", Some("8 KB"))]
+        );
+        assert_eq!(picked(&a), line("Quest", Some("8 KB")));
+        press(&mut a, Btn::B);
+        assert!(
+            matches!(a.phase(), Phase::RommShelves { at: 0 }),
+            "{:?}",
+            a.phase()
+        );
+        press(&mut a, Btn::B);
+        assert_eq!(a.quick_menu(), Some(QuickRow::RommLibrary));
+    }
+
+    #[test]
+    fn a_long_library_shows_only_a_screen_of_games() {
+        let (_d, mut a, script) = opened();
+        let mut lib = library();
+        lib.games = (0..500)
+            .map(|i| {
+                game(
+                    10 + i,
+                    &format!("Game {i:03}"),
+                    &format!("G{i}.gba"),
+                    1,
+                    false,
+                )
+            })
+            .collect();
+        told(&mut a, &script, RommEvent::Library(lib));
+        press(&mut a, Btn::A);
+        let shown = a.network_screen().unwrap().lines.len();
+        assert!(shown < 20, "{shown} lines made for one screen");
+        press(&mut a, Btn::Right);
+        let Phase::RommGames { at, .. } = a.phase() else {
+            panic!("{:?}", a.phase());
+        };
+        assert!(*at > 1, "right moves a screen down");
+        press(&mut a, Btn::Up);
+        press(&mut a, Btn::Left);
+        press(&mut a, Btn::Left);
+        assert!(matches!(a.phase(), Phase::RommGames { at: 0, .. }));
+        press(&mut a, Btn::Up);
+        assert_eq!(
+            picked(&a),
+            line("Game 499", Some("1 KB")),
+            "up from the top wraps"
+        );
+    }
 }

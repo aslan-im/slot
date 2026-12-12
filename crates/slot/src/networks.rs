@@ -175,6 +175,14 @@ pub struct NetScreen {
     pub lines: Vec<Line>,
     pub selected: usize,
     pub message: Option<&'static str>,
+    /// When `lines` is a window of a longer list: the row picked in it all, and how many.
+    pub scroll: Option<(usize, usize)>,
+}
+
+impl Line {
+    pub fn text(label: &str, value: Option<String>) -> Line {
+        Line::plain(label, value)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

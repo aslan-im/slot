@@ -989,3 +989,97 @@ fn a_device_check_that_cannot_reach_the_server_is_offline() {
     assert_eq!(reach(&mut r), vec![true]);
     assert_eq!(reach(&mut r), vec![false]);
 }
+
+/// Runs a game asked for from the library as the worker would, and what it said.
+fn get(runner: &mut Runner, rom_id: u64) -> Option<Vec<RommEvent>> {
+    let task = runner.get(&conf(), rom_id)?;
+    let mut events = Vec::new();
+    let mut emit = |e: RommEvent| events.push(e);
+    let id = task.id().to_string();
+    let result = task.run(&mut emit);
+    runner.ran(&id, result, &mut emit);
+    Some(events)
+}
+
+#[test]
+fn a_game_from_the_library_comes_without_a_report() {
+    let d = card();
+    let api = fake();
+    let mut r = runner(d.path(), &api);
+    let events = get(&mut r, 7).unwrap();
+    assert!(d.path().join("Games/GB/Game7.gb").exists());
+    assert!(api.reports().is_empty(), "{:?}", api.reports());
+    assert!(
+        matches!(events[0], RommEvent::Installed { .. }),
+        "{events:?}"
+    );
+    assert_eq!(
+        events.last(),
+        Some(&RommEvent::Got {
+            rom_id: 7,
+            outcome: Outcome::Done
+        })
+    );
+}
+
+#[test]
+fn a_game_from_the_library_that_cannot_come_says_why_and_reports_nothing() {
+    let d = card();
+    let api = fake();
+    api.0.lock().unwrap().downloads = vec![ApiError::Offline].into();
+    let mut r = runner(d.path(), &api);
+    let events = get(&mut r, 7).unwrap();
+    assert_eq!(
+        events,
+        vec![RommEvent::Got {
+            rom_id: 7,
+            outcome: Outcome::Failed("Could not reach RomM".into())
+        }]
+    );
+    assert!(api.reports().is_empty());
+    assert_eq!(temps(d.path()), 0);
+    assert!(
+        get(&mut r, 7).is_some(),
+        "a failed one does not hold the next"
+    );
+}
+
+#[test]
+fn a_game_on_the_card_already_is_said_so() {
+    let d = card();
+    std::fs::create_dir_all(d.path().join("Games/GB")).unwrap();
+    std::fs::write(d.path().join("Games/GB/Game7.gb"), b"rom").unwrap();
+    let api = fake();
+    let mut r = runner(d.path(), &api);
+    assert_eq!(
+        get(&mut r, 7).unwrap(),
+        vec![RommEvent::Got {
+            rom_id: 7,
+            outcome: Outcome::AlreadyInstalled
+        }]
+    );
+}
+
+#[test]
+fn only_one_game_comes_at_a_time() {
+    let d = card();
+    let api = fake();
+    let mut r = runner(d.path(), &api);
+    let first = r.get(&conf(), 7).expect("the first starts");
+    assert!(r.get(&conf(), 8).is_none());
+    drop(first);
+}
+
+#[test]
+fn a_claim_does_not_cancel_a_game_from_the_library() {
+    let d = card();
+    let api = fake();
+    api.claims(vec![Ok(vec![])]);
+    let mut r = runner(d.path(), &api);
+    let task = r.get(&conf(), 7).unwrap();
+    let mut emit = |_: RommEvent| {};
+    assert!(r.claim(&mut emit).is_none());
+    let mut events = Vec::new();
+    let result = task.run(&mut |e| events.push(e));
+    assert!(result.is_ok(), "{result:?}");
+}

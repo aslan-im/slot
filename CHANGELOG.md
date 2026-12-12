@@ -8,7 +8,8 @@
 - Before a save from RomM replaces yours, slot backs yours up to `Saves/<system>/.romm-backup/`. A save changed on both sides is never settled on its own: Conflicts lets you keep the card's, take RomM's or skip it.
 - A save from RomM replaces yours only if yours has not changed since it last matched RomM's on this console. Otherwise, or when this console has never synced it, the game shows up in Conflicts.
 - Devices paired before this have to pair again so RomM lets them read and write saves.
-- The save sync is ported from [unslot](https://github.com/cloudwithax/unslot) by cloudwithax (GPL-3.0).
+- Library in Settings → Tools → RomM lists the GB, GBC and GBA games on your server by system. Search finds them by name, and A puts one on the card. The last list read is kept on the card, so it shows at once and without a network.
+- The save sync and the library are ported from [unslot](https://github.com/cloudwithax/unslot) by cloudwithax (GPL-3.0).
 
 ## [1.16.0](https://github.com/slot-cfw/slot/releases/tag/v1.16.0)
 

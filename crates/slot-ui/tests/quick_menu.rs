@@ -228,6 +228,7 @@ fn the_rows_run_in_the_order_the_user_chose() {
             QuickRow::RommDisconnect,
             QuickRow::RommSyncNow,
             QuickRow::RommConflicts,
+            QuickRow::RommLibrary,
             QuickRow::RommKeepLocal,
             QuickRow::RommTakeRomm,
             QuickRow::RommSkip,

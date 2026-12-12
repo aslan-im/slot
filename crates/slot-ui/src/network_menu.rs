@@ -36,6 +36,9 @@ pub struct NetworkList<'a> {
     pub pointer: Option<NetFace>,
     pub ground: Option<crate::MenuGround>,
     pub canvas: Canvas,
+    /// When `lines` is a window of a longer list: the row picked in the whole list, and how
+    /// many it has, for the scroll bar.
+    pub scroll: Option<(usize, usize)>,
 }
 
 pub const GLYPH_GAP: f32 = 12.0;
@@ -256,12 +259,13 @@ impl NetworkList<'_> {
                 }
             }
         }
-        if len < count {
+        let (picked, total) = self.scroll.unwrap_or((self.selected, count));
+        if len < total {
             let x = self.canvas.w - SCROLL_INSET - SCROLL_W;
             let y = net_row_top(self.canvas, count, self.selected, start);
             let h = QUICK_PITCH * len as f32;
-            let thumb_h = h / count as f32;
-            let along = self.selected as f32 / (count - 1) as f32;
+            let thumb_h = (h / total as f32).max(QUICK_PITCH / 4.0);
+            let along = picked as f32 / (total - 1) as f32;
             let ink = DIM_INK.map(|c| f32::from(c) / 255.0);
             out.push(Draw::Rect {
                 x,

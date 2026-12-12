@@ -455,6 +455,16 @@ pub enum Phase {
     Unwrap {
         stem: String,
     },
+    /// The RomM library's systems.
+    RommShelves {
+        at: usize,
+    },
+    /// One system's games in the RomM library, the search first, found by `query`.
+    RommGames {
+        platform: Platform,
+        at: usize,
+        query: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -475,6 +485,9 @@ pub struct PairFaces {
     pub lines: Vec<(slot_ui::PairSlot, slot_ui::NetFace)>,
 }
 
+/// The games of a system a search found, by the library's turn, system and search.
+type RommFound = (u64, Platform, String, std::sync::Arc<Vec<usize>>);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyboardFor {
     Password { ssid: String, hidden: bool },
@@ -483,6 +496,7 @@ pub enum KeyboardFor {
     RommServer,
     RommPort,
     Nickname,
+    RommSearch,
 }
 
 pub struct NetLegends {
@@ -493,6 +507,8 @@ pub struct NetLegends {
     pub retry: [(TexId, u32); 2],
     pub disconnect: [(TexId, u32); 2],
     pub forget: [(TexId, u32); 2],
+    pub get: [(TexId, u32); 2],
+    pub search: [(TexId, u32); 2],
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -853,6 +869,13 @@ pub struct App {
     romm_seated: bool,
     romm_sync_status: Option<String>,
     romm_conflicts: Vec<crate::romm::Conflict>,
+    romm_library: Option<crate::romm::Library>,
+    romm_library_failed: Option<crate::romm::ApiError>,
+    /// Counts the libraries taken, so a search is found again only when the library changed.
+    romm_library_turn: u64,
+    romm_getting: Option<u64>,
+    romm_said: Option<(u64, String)>,
+    romm_found: std::cell::RefCell<Option<RommFound>>,
     pair_screen: PairScreen,
     pair_faces: Option<PairFaces>,
     fetch_art: Option<FetchArt>,
@@ -1083,6 +1106,12 @@ impl App {
             romm_seated: false,
             romm_sync_status: None,
             romm_conflicts: Vec::new(),
+            romm_library: None,
+            romm_library_failed: None,
+            romm_library_turn: 0,
+            romm_getting: None,
+            romm_said: None,
+            romm_found: std::cell::RefCell::new(None),
             pair_screen: PairScreen::Starting,
             pair_faces: None,
             fetch_art: None,
@@ -3009,6 +3038,7 @@ impl App {
             QuickRow::RommSaveSync => Some(QuickValue::flag(self.romm.saves)),
             QuickRow::RommSyncNow
             | QuickRow::RommConflicts
+            | QuickRow::RommLibrary
             | QuickRow::RommConflictGame
             | QuickRow::RommConflictCard
             | QuickRow::RommConflictServer
@@ -6571,6 +6601,8 @@ impl App {
             Phase::NetworkScan { .. } => self.network_scan_input(action),
             Phase::NetworkPage { .. } => self.network_page_input(action),
             Phase::RommPair => self.pair_input(action),
+            Phase::RommShelves { .. } => self.romm_shelves_input(action),
+            Phase::RommGames { .. } => self.romm_games_input(action),
             _ => {}
         }
     }
@@ -6845,6 +6877,7 @@ impl App {
             }
             QuickRow::RommSyncNow => self.sync_now(),
             QuickRow::RommConflicts => self.open_conflict(),
+            QuickRow::RommLibrary => self.open_library(),
             QuickRow::RommKeepLocal => self.settle_conflict(Some(crate::romm::Choice::KeepLocal)),
             QuickRow::RommTakeRomm => self.settle_conflict(Some(crate::romm::Choice::TakeRomm)),
             QuickRow::RommSkip => self.settle_conflict(None),
@@ -7375,6 +7408,7 @@ impl App {
             | QuickRow::RommSaveSync
             | QuickRow::RommSyncNow
             | QuickRow::RommConflicts
+            | QuickRow::RommLibrary
             | QuickRow::RommConflictGame
             | QuickRow::RommConflictCard
             | QuickRow::RommConflictServer
@@ -8703,6 +8737,8 @@ impl App {
                 | Phase::NetworkScan { .. }
                 | Phase::NetworkPage { .. }
                 | Phase::RommPair
+                | Phase::RommShelves { .. }
+                | Phase::RommGames { .. }
                 | Phase::Polaroids { .. }
                 | Phase::SetClock { .. }
         );
@@ -8984,7 +9020,11 @@ impl App {
                 self.draw_menu_footer(out);
                 return;
             }
-            Phase::Networks { .. } | Phase::NetworkScan { .. } | Phase::NetworkPage { .. } => {
+            Phase::Networks { .. }
+            | Phase::NetworkScan { .. }
+            | Phase::NetworkPage { .. }
+            | Phase::RommShelves { .. }
+            | Phase::RommGames { .. } => {
                 self.draw_networks(out);
                 return self.hud.draw(self.canvas(), self.now(), out);
             }
@@ -11776,6 +11816,8 @@ impl App {
                 | Phase::NetworkScan { .. }
                 | Phase::NetworkPage { .. }
                 | Phase::RommPair
+                | Phase::RommShelves { .. }
+                | Phase::RommGames { .. }
                 | Phase::Unwrap { .. }
         ) && self.seated_cart().is_none()
             && !self.link_active()
@@ -14151,6 +14193,165 @@ impl App {
         crate::networks::list_rows(self.wifi(), self.state.wifi_off)
     }
 
+    fn romm_view(&self) -> crate::romm_browse::View<'_> {
+        crate::romm_browse::View {
+            library: self.romm_library.as_ref(),
+            failed: self.romm_library_failed.as_ref(),
+            carts: self.carts().collect(),
+            getting: self.romm_getting,
+            said: self.romm_said.as_ref(),
+        }
+    }
+
+    /// The games of a system that answer `query`, found again only when the library or the
+    /// search changed.
+    fn romm_found(&self, platform: Platform, query: &str) -> std::sync::Arc<Vec<usize>> {
+        let turn = self.romm_library_turn;
+        if let Some((t, p, q, found)) = self.romm_found.borrow().as_ref() {
+            if *t == turn && *p == platform && q == query {
+                return found.clone();
+            }
+        }
+        let found = std::sync::Arc::new(
+            self.romm_library
+                .as_ref()
+                .map(|lib| crate::romm_browse::found(lib, platform, query))
+                .unwrap_or_default(),
+        );
+        *self.romm_found.borrow_mut() = Some((turn, platform, query.to_string(), found.clone()));
+        found
+    }
+
+    fn romm_shelves_screen(&self, at: usize) -> crate::networks::NetScreen {
+        crate::romm_browse::shelves_screen(self.canvas(), &self.romm_view(), at)
+    }
+
+    fn romm_games_screen(
+        &self,
+        platform: Platform,
+        at: usize,
+        query: &str,
+    ) -> crate::networks::NetScreen {
+        let found = self.romm_found(platform, query);
+        crate::romm_browse::games_screen(self.canvas(), &self.romm_view(), &found, at, query)
+    }
+
+    fn open_library(&mut self) {
+        self.phase = Phase::RommShelves { at: 0 };
+        self.romm_said = None;
+        self.romm_jobs.ask(RommJob::Library(self.romm.clone()));
+    }
+
+    /// Moves `at` among `n` rows by a button: up and down a row, round the ends; left and
+    /// right a screen.
+    fn romm_step(&self, at: usize, n: usize, action: &Action) -> Option<usize> {
+        let page = slot_ui::visible_rows(self.canvas()).max(1);
+        match action {
+            _ if n == 0 => None,
+            Action::GbaDown(Btn::Up) => Some((at + n - 1) % n),
+            Action::GbaDown(Btn::Down) => Some((at + 1) % n),
+            Action::GbaDown(Btn::Left) => Some(at.saturating_sub(page)),
+            Action::GbaDown(Btn::Right) => Some((at + page).min(n - 1)),
+            _ => None,
+        }
+    }
+
+    fn romm_shelves_input(&mut self, action: Action) {
+        let Phase::RommShelves { at } = self.phase else {
+            return;
+        };
+        let rows = self
+            .romm_library
+            .as_ref()
+            .map(crate::romm_browse::shelves)
+            .unwrap_or_default();
+        match action {
+            Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                self.phase = Phase::QuickMenu {
+                    row: QuickRow::RommLibrary,
+                };
+            }
+            Action::GbaDown(Btn::A) => {
+                let Some((platform, _, _)) = rows.get(at.min(rows.len().saturating_sub(1))) else {
+                    return;
+                };
+                let platform = *platform;
+                let at = match self.romm_found(platform, "").is_empty() {
+                    true => 0,
+                    false => 1,
+                };
+                self.phase = Phase::RommGames {
+                    platform,
+                    at,
+                    query: String::new(),
+                };
+            }
+            _ => {
+                if let Some(at) = self.romm_step(at, rows.len(), &action) {
+                    self.phase = Phase::RommShelves { at };
+                }
+            }
+        }
+    }
+
+    fn romm_games_input(&mut self, action: Action) {
+        let Phase::RommGames {
+            platform,
+            at,
+            ref query,
+        } = self.phase
+        else {
+            return;
+        };
+        let query = query.clone();
+        let found = self.romm_found(platform, &query);
+        match action {
+            Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                let at = self
+                    .romm_library
+                    .as_ref()
+                    .map(crate::romm_browse::shelves)
+                    .and_then(|rows| rows.iter().position(|(p, _, _)| *p == platform))
+                    .unwrap_or(0);
+                self.phase = Phase::RommShelves { at };
+            }
+            Action::GbaDown(Btn::A) if at == 0 => self.open_keyboard(
+                crate::romm_browse::SEARCH_TITLE,
+                None,
+                KeyboardFor::RommSearch,
+                slot_ui::Layout::General,
+                &query,
+            ),
+            Action::GbaDown(Btn::A) => {
+                let Some(game) = found
+                    .get(at - 1)
+                    .and_then(|&i| self.romm_library.as_ref()?.games.get(i))
+                else {
+                    return;
+                };
+                if !crate::romm_browse::can_get(&self.romm_view(), game) {
+                    return;
+                }
+                let rom_id = game.id;
+                self.romm_getting = Some(rom_id);
+                self.romm_said = None;
+                self.romm_jobs.ask(RommJob::Get {
+                    conf: self.romm.clone(),
+                    rom_id,
+                });
+            }
+            _ => {
+                if let Some(at) = self.romm_step(at, found.len() + 1, &action) {
+                    self.phase = Phase::RommGames {
+                        platform,
+                        at,
+                        query,
+                    };
+                }
+            }
+        }
+    }
+
     fn open_networks(&mut self) {
         let joined = self.wifi().status.ssid.clone().filter(|_| self.wifi_up());
         self.phase = Phase::Networks {
@@ -14599,6 +14800,29 @@ impl App {
                     self.romm_carts = Some(carts);
                     self.romm_gifts.push((platform, stem));
                 }
+                RommEvent::Library(lib) => {
+                    self.romm_library = Some(lib);
+                    self.romm_library_failed = None;
+                    self.romm_library_turn += 1;
+                }
+                RommEvent::LibraryFailed(e) => self.romm_library_failed = Some(e),
+                RommEvent::Getting { rom_id, started } => match started {
+                    true => {
+                        self.romm_getting = Some(rom_id);
+                        self.romm_said = None;
+                    }
+                    false => self.romm_said = Some((rom_id, "Wait".into())),
+                },
+                RommEvent::Got { rom_id, outcome } => {
+                    self.romm_getting = None;
+                    self.romm_said = match outcome {
+                        crate::romm::Outcome::Done => None,
+                        crate::romm::Outcome::AlreadyInstalled => {
+                            Some((rom_id, crate::romm_browse::ON_CARD.into()))
+                        }
+                        crate::romm::Outcome::Failed(why) => Some((rom_id, why)),
+                    };
+                }
                 RommEvent::Note(note) => self.romm_note = Some(note),
                 RommEvent::NoteCleared => self.romm_note = None,
                 RommEvent::Online(up) => self.romm_online = up,
@@ -14734,6 +14958,21 @@ impl App {
                 "",
             ),
             KeyboardFor::CollectionName => self.name_collection(text),
+            KeyboardFor::RommSearch => {
+                self.keyboard = None;
+                if let Phase::RommGames { platform, .. } = self.phase {
+                    let query = text.trim().to_string();
+                    let at = match self.romm_found(platform, &query).is_empty() {
+                        true => 0,
+                        false => 1,
+                    };
+                    self.phase = Phase::RommGames {
+                        platform,
+                        at,
+                        query,
+                    };
+                }
+            }
             KeyboardFor::RommServer => {
                 self.romm.server = text.trim().to_string();
                 self.keyboard = None;
@@ -14888,6 +15127,7 @@ impl App {
                     selected: selected(&rows, pick),
                     lines: rows.iter().map(|r| list_line(r, snap)).collect(),
                     message: list_message(off),
+                    scroll: None,
                 })
             }
             Phase::NetworkScan { pick } => {
@@ -14896,6 +15136,7 @@ impl App {
                     selected: selected(&rows, pick),
                     lines: rows.iter().map(|r| list_line(r, snap)).collect(),
                     message: scan_message(snap),
+                    scroll: None,
                 })
             }
             Phase::NetworkPage { ssid, row } => {
@@ -14907,8 +15148,15 @@ impl App {
                         .map(|r| page_line(*r, snap, ssid, off))
                         .collect(),
                     message: None,
+                    scroll: None,
                 })
             }
+            Phase::RommShelves { at } => Some(self.romm_shelves_screen(*at)),
+            Phase::RommGames {
+                platform,
+                at,
+                query,
+            } => Some(self.romm_games_screen(*platform, *at, query)),
             _ => None,
         }
     }
@@ -14940,6 +15188,30 @@ impl App {
                     PageRow::AutoJoin => Some("Change"),
                     PageRow::Forget => Some("Forget"),
                 }
+            }
+            Phase::RommShelves { .. } => self
+                .romm_library
+                .as_ref()
+                .filter(|lib| !crate::romm_browse::shelves(lib).is_empty())
+                .map(|_| "Open"),
+            Phase::RommGames {
+                platform,
+                at: 0,
+                query,
+            } => {
+                let _ = (platform, query);
+                Some("Search")
+            }
+            Phase::RommGames {
+                platform,
+                at,
+                query,
+            } => {
+                let found = self.romm_found(*platform, query);
+                let game = found
+                    .get(at - 1)
+                    .and_then(|&i| self.romm_library.as_ref()?.games.get(i))?;
+                crate::romm_browse::can_get(&self.romm_view(), game).then_some("Get")
             }
             _ => None,
         }
@@ -15002,14 +15274,16 @@ impl App {
             slot_ui::draw_keyboard_legends(self.canvas(), tex, out);
             return;
         }
+        let screen = self.network_screen();
         slot_ui::NetworkList {
             lines: &self.net_lines,
             icons: self.net_icons,
-            selected: self.network_screen().map_or(0, |s| s.selected),
+            selected: screen.as_ref().map_or(0, |s| s.selected),
             message: self.net_message,
             pointer: self.quick_menu_faces.as_ref().map(|f| f.pointer),
             ground: self.menu_ground(),
             canvas: self.canvas(),
+            scroll: screen.and_then(|s| s.scroll),
         }
         .draw(out);
         draw_empty_slot(self.canvas(), self.slot_faces, out);
@@ -15035,6 +15309,8 @@ impl App {
             Some("Connect") => net.map(|n| n.connect[light as usize]),
             Some("Disconnect") => net.map(|n| n.disconnect[light as usize]),
             Some("Forget") => net.map(|n| n.forget[light as usize]),
+            Some("Get") => net.map(|n| n.get[light as usize]),
+            Some("Search") => net.map(|n| n.search[light as usize]),
             _ => None,
         };
         if let Some(right) = right {

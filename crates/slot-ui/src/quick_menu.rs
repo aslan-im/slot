@@ -147,6 +147,7 @@ pub enum QuickRow {
     RommSaveSync,
     RommSyncNow,
     RommConflicts,
+    RommLibrary,
     RommConflictGame,
     RommConflictCard,
     RommConflictServer,
@@ -166,7 +167,7 @@ pub enum QuickRow {
 }
 
 impl QuickRow {
-    pub const ALL: [QuickRow; 152 + cfg!(feature = "nds") as usize] = [
+    pub const ALL: [QuickRow; 153 + cfg!(feature = "nds") as usize] = [
         QuickRow::FastForward,
         QuickRow::FastForwardSound,
         QuickRow::Screen,
@@ -305,6 +306,7 @@ impl QuickRow {
         QuickRow::RommSaveSync,
         QuickRow::RommSyncNow,
         QuickRow::RommConflicts,
+        QuickRow::RommLibrary,
         QuickRow::RommConflictGame,
         QuickRow::RommConflictCard,
         QuickRow::RommConflictServer,
@@ -363,7 +365,7 @@ impl QuickRow {
         QuickRow::FetchBoxArt,
     ];
 
-    pub const ROMM: [QuickRow; 11] = [
+    pub const ROMM: [QuickRow; 12] = [
         QuickRow::RommProtocol,
         QuickRow::RommServer,
         QuickRow::RommPort,
@@ -371,6 +373,7 @@ impl QuickRow {
         QuickRow::RommPair,
         QuickRow::RommStatus,
         QuickRow::RommPairedServer,
+        QuickRow::RommLibrary,
         QuickRow::RommSaveSync,
         QuickRow::RommSyncNow,
         QuickRow::RommConflicts,
@@ -385,9 +388,10 @@ impl QuickRow {
         QuickRow::RommPair,
     ];
 
-    pub const ROMM_PAIRED: [QuickRow; 6] = [
+    pub const ROMM_PAIRED: [QuickRow; 7] = [
         QuickRow::RommStatus,
         QuickRow::RommPairedServer,
+        QuickRow::RommLibrary,
         QuickRow::RommSaveSync,
         QuickRow::RommSyncNow,
         QuickRow::RommConflicts,
@@ -632,6 +636,7 @@ impl QuickRow {
             | QuickRow::RommSaveSync
             | QuickRow::RommSyncNow
             | QuickRow::RommConflicts
+            | QuickRow::RommLibrary
             | QuickRow::RommDisconnect => &QuickRow::ROMM,
             QuickRow::RommConflictGame
             | QuickRow::RommConflictCard
@@ -830,6 +835,7 @@ impl QuickRow {
             QuickRow::RommDisconnect => "Disconnect",
             QuickRow::RommSaveSync => "Save Sync",
             QuickRow::RommSyncNow => "Sync Now",
+            QuickRow::RommLibrary => "Library",
             QuickRow::RommConflicts => "Conflicts",
             QuickRow::RommConflictGame => "Game",
             QuickRow::RommConflictCard => "On Card",
@@ -961,6 +967,7 @@ impl QuickRow {
                 | QuickRow::RommDisconnect
                 | QuickRow::RommSyncNow
                 | QuickRow::RommConflicts
+                | QuickRow::RommLibrary
                 | QuickRow::RommKeepLocal
                 | QuickRow::RommTakeRomm
                 | QuickRow::RommSkip

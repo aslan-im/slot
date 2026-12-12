@@ -115,6 +115,20 @@ slot never settles a conflict on its own. Open Conflicts to see the game and whe
 
 Save sync needs RomM 5.4.0 or later. A device paired before Save Sync existed has to pair again to be allowed to read and write saves: Sync Now then reads Pair Again.
 
+### RomM library
+
+Tools → RomM → Library shows the Game Boy, Game Boy Color and Game Boy Advance games on your RomM server, without a computer.
+
+1. Pick a system to see its games, by name.
+2. The first row, Search, opens the keyboard. Type any words of a game's name or file. Leave it empty to see every game again.
+3. Press A on a game to put it on the card. Its row reads Getting until it arrives on the shelf, and then On Card.
+
+Left and Right move a screen of games at a time. B goes back a page.
+
+A game of many files reads Not Supported, as slot installs one file per game. One game comes at a time.
+
+slot keeps the last whole library it read in `Cache/romm-library.json`. The list shows from it at once, even with no network, while slot reads the server again in the background. A list read partway, because the connection dropped, is not kept.
+
 ## System
 
 | Setting | Choices | Default | Does |

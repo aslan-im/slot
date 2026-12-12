@@ -17,6 +17,7 @@ mod clock;
 mod draw;
 mod edit_text;
 mod footer;
+mod game_page;
 mod guide;
 mod hud;
 mod icon;
@@ -92,6 +93,10 @@ pub use edit_text::{heading_text_face, stack_name_face};
 pub use footer::{
     draw_corners, draw_footer, draw_footer_sync, draw_kid_icon, draw_wifi_icon, footer_y,
     kid_icon_by_clock, sync_icon_face, Printed, SyncIndicator, FOOTER_Y, KID_ICON_PX, SYNC_PX,
+};
+pub use game_page::{
+    about_lines, game_about_face, game_about_top, game_info_face, game_text_bottom,
+    game_text_width, game_title_face, GamePage, GAME_ART,
 };
 pub use guide::{
     cell, fitting_zoom, guide_help_face, mono_font, page_box, Guide, GuideGlyphs, GuideView,

@@ -900,9 +900,10 @@ fn turning_save_sync_off_drops_the_conflicts() {
 
 mod library {
     use super::*;
-    use slot::romm::{Game, Library, Outcome, Shelf};
+    use slot::romm::art::{ArtSlot, Picture};
+    use slot::romm::{Card, Game, Library, Outcome, Shelf};
     use slot::romm_browse::{
-        BUSY, GETTING, LOADING, MULTI_FILE, OFFLINE, ON_CARD, PAIR_AGAIN, SEARCH,
+        PageView, BUSY, GETTING, LOADING, MULTI_FILE, OFFLINE, ON_CARD, PAIR_AGAIN, READING, SEARCH,
     };
 
     fn game(id: u64, name: &str, file: &str, size: u64, multi: bool) -> Game {
@@ -1032,9 +1033,196 @@ mod library {
             ]
         );
         assert_eq!(picked(&a), line("Emerald", Some(ON_CARD)));
-        assert_eq!(a.network_action(), None, "Emerald is on the card");
+        assert_eq!(a.network_action(), Some("Open"), "A opens the game's page");
         let scroll = a.network_screen().unwrap().scroll;
         assert_eq!(scroll, Some((1, 4)));
+    }
+
+    /// The library open on Quest's page.
+    fn on_quest() -> (TempDir, App, Script) {
+        let (d, mut a, script) = opened();
+        told(&mut a, &script, RommEvent::Library(library()));
+        press(&mut a, Btn::A);
+        press(&mut a, Btn::Down);
+        press(&mut a, Btn::Down);
+        press(&mut a, Btn::A);
+        (d, a, script)
+    }
+
+    fn page(a: &App) -> PageView {
+        a.game_page_view().expect("a game's page is open")
+    }
+
+    fn card(id: u64) -> Card {
+        Card {
+            id,
+            name: "Quest".into(),
+            summary: "A  long\nquest.".into(),
+            genres: vec![
+                "Role Playing Game".into(),
+                "Adventure".into(),
+                "Puzzle".into(),
+            ],
+            year: Some(2003),
+            size: 8192,
+            cover: Some("/assets/cover.png".into()),
+            shots: vec!["/assets/0.png".into(), "/assets/1.png".into()],
+        }
+    }
+
+    fn picture(side: u32) -> Picture {
+        Picture {
+            rgba: std::sync::Arc::new(vec![255; (side * side * 4) as usize]),
+            w: side,
+            h: side,
+        }
+    }
+
+    fn art(a: &mut App, script: &Script, rom_id: u64, slot: ArtSlot, side: u32) {
+        told(
+            a,
+            script,
+            RommEvent::Art {
+                rom_id,
+                slot,
+                picture: picture(side),
+            },
+        );
+    }
+
+    #[test]
+    fn a_game_opens_its_page_which_asks_romm_of_it() {
+        let (_d, a, script) = on_quest();
+        assert!(
+            matches!(
+                a.phase(),
+                Phase::RommGame {
+                    rom_id: 3,
+                    at: 3,
+                    shot: 0,
+                    ..
+                }
+            ),
+            "{:?}",
+            a.phase()
+        );
+        assert!(script
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|j| matches!(j, RommJob::Card { rom_id: 3, .. })));
+        assert!(!script
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|j| matches!(j, RommJob::Get { .. })));
+        let shown = page(&a);
+        assert_eq!(shown.title, "Quest");
+        assert_eq!(shown.info, vec!["8 KB".to_string()]);
+        assert_eq!(shown.about, READING);
+        assert_eq!(shown.art, None);
+        assert_eq!(shown.dots, (0, 0));
+        assert_eq!(a.network_action(), Some("Get"));
+        assert!(a.network_screen().is_none());
+    }
+
+    #[test]
+    fn the_page_shows_what_romm_tells_and_left_and_right_turn_the_pictures() {
+        let (_d, mut a, script) = on_quest();
+        told(
+            &mut a,
+            &script,
+            RommEvent::Card {
+                rom_id: 3,
+                card: card(3),
+            },
+        );
+        let shown = page(&a);
+        assert_eq!(
+            shown.info,
+            vec![
+                "2003".to_string(),
+                "Role Playing Game, Adventure".to_string(),
+                "8 KB".to_string()
+            ]
+        );
+        assert_eq!(shown.about, "A long quest.");
+        art(&mut a, &script, 3, ArtSlot::Shot(0), 20);
+        art(&mut a, &script, 3, ArtSlot::Cover, 30);
+        assert_eq!(page(&a).art.map(|p| p.w), Some(30), "the cover comes first");
+        assert_eq!(page(&a).dots, (0, 2));
+        press(&mut a, Btn::Right);
+        assert_eq!(page(&a).art.map(|p| p.w), Some(20));
+        assert_eq!(page(&a).dots, (1, 2));
+        press(&mut a, Btn::Right);
+        assert_eq!(page(&a).dots, (0, 2), "right from the last goes round");
+        press(&mut a, Btn::Left);
+        assert_eq!(page(&a).dots, (1, 2));
+    }
+
+    #[test]
+    fn another_games_card_does_not_change_the_page() {
+        let (_d, mut a, script) = on_quest();
+        let mut other = card(1);
+        other.summary = "Emerald".into();
+        told(
+            &mut a,
+            &script,
+            RommEvent::Card {
+                rom_id: 1,
+                card: other,
+            },
+        );
+        art(&mut a, &script, 1, ArtSlot::Cover, 30);
+        told(
+            &mut a,
+            &script,
+            RommEvent::CardFailed {
+                rom_id: 1,
+                error: ApiError::Offline,
+            },
+        );
+        let shown = page(&a);
+        assert_eq!(shown.about, READING);
+        assert_eq!(shown.art, None);
+    }
+
+    #[test]
+    fn a_page_romm_cannot_tell_says_why() {
+        let (_d, mut a, script) = on_quest();
+        told(
+            &mut a,
+            &script,
+            RommEvent::CardFailed {
+                rom_id: 3,
+                error: ApiError::Offline,
+            },
+        );
+        assert_eq!(page(&a).about, OFFLINE);
+        assert_eq!(a.network_action(), Some("Get"), "the game can still be got");
+    }
+
+    #[test]
+    fn b_goes_back_from_the_page_to_the_same_row_and_search() {
+        let (_d, mut a, script) = opened();
+        told(&mut a, &script, RommEvent::Library(library()));
+        press(&mut a, Btn::A);
+        press(&mut a, Btn::Up);
+        press(&mut a, Btn::A);
+        press(&mut a, Btn::A);
+        press(&mut a, Btn::Start);
+        assert_eq!(picked(&a), line("Quest", Some("8 KB")));
+        press(&mut a, Btn::A);
+        assert!(matches!(a.phase(), Phase::RommGame { rom_id: 3, .. }));
+        press(&mut a, Btn::B);
+        assert!(
+            matches!(a.phase(), Phase::RommGames { at: 1, query, .. } if query == "q"),
+            "{:?}",
+            a.phase()
+        );
+        assert_eq!(picked(&a), line("Quest", Some("8 KB")));
     }
 
     #[test]
@@ -1043,8 +1231,12 @@ mod library {
         told(&mut a, &script, RommEvent::Library(library()));
         press(&mut a, Btn::A);
         press(&mut a, Btn::Down);
+        press(&mut a, Btn::A);
         assert_eq!(a.network_action(), None, "Pair is many files");
+        press(&mut a, Btn::B);
         press(&mut a, Btn::Down);
+        assert_eq!(a.network_action(), Some("Open"));
+        press(&mut a, Btn::A);
         assert_eq!(a.network_action(), Some("Get"));
         press(&mut a, Btn::A);
         press(&mut a, Btn::A);
@@ -1057,7 +1249,7 @@ mod library {
                 .count()
         };
         assert_eq!(gets(&script), 1);
-        assert_eq!(picked(&a), line("Quest", Some(GETTING)));
+        assert_eq!(page(&a).info.last().map(String::as_str), Some(GETTING));
         assert_eq!(a.network_action(), None);
         told(
             &mut a,
@@ -1067,10 +1259,15 @@ mod library {
                 outcome: Outcome::Failed("Could not reach RomM".into()),
             },
         );
-        assert_eq!(picked(&a), line("Quest", Some("Could not reach RomM")));
+        assert_eq!(
+            page(&a).info.last().map(String::as_str),
+            Some("Could not reach RomM")
+        );
         assert_eq!(a.network_action(), Some("Get"));
         press(&mut a, Btn::A);
         assert_eq!(gets(&script), 2);
+        press(&mut a, Btn::B);
+        assert_eq!(picked(&a), line("Quest", Some(GETTING)));
     }
 
     #[test]
@@ -1138,11 +1335,7 @@ mod library {
 
     #[test]
     fn a_game_refused_while_another_comes_can_be_asked_for_again() {
-        let (_d, mut a, script) = opened();
-        told(&mut a, &script, RommEvent::Library(library()));
-        press(&mut a, Btn::A);
-        press(&mut a, Btn::Down);
-        press(&mut a, Btn::Down);
+        let (_d, mut a, script) = on_quest();
         press(&mut a, Btn::A);
         told(
             &mut a,
@@ -1152,7 +1345,7 @@ mod library {
                 started: false,
             },
         );
-        assert_eq!(picked(&a), line("Quest", Some(BUSY)));
+        assert_eq!(page(&a).info.last().map(String::as_str), Some(BUSY));
         assert_eq!(a.network_action(), Some("Get"));
     }
 }

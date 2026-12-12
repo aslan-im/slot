@@ -31,6 +31,8 @@ struct State {
     held: bool,
     stall: bool,
     stalled: bool,
+    cover: Option<Vec<u8>>,
+    assets: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -54,6 +56,8 @@ fn fake() -> Fake {
         held: false,
         stall: false,
         stalled: false,
+        cover: None,
+        assets: Vec::new(),
     })))
 }
 
@@ -68,6 +72,14 @@ impl Fake {
 
     fn fetched(&self) -> Vec<u64> {
         self.0.lock().unwrap().fetched.clone()
+    }
+
+    fn cover(&self, bytes: Vec<u8>) {
+        self.0.lock().unwrap().cover = Some(bytes);
+    }
+
+    fn assets(&self) -> Vec<String> {
+        self.0.lock().unwrap().assets.clone()
     }
 }
 
@@ -112,11 +124,19 @@ impl Api for Fake {
         if let Some(e) = self.0.lock().unwrap().rom.clone() {
             return Err(e);
         }
+        let has_cover = self.0.lock().unwrap().cover.is_some();
         Ok(RomInfo {
             platform_slug: "gb".into(),
             fs_name: format!("Game{id}.gb"),
             files: Vec::new(),
+            cover: has_cover.then(|| format!("/assets/roms/{id}/cover/big.png")),
         })
+    }
+
+    fn asset(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        let mut s = self.0.lock().unwrap();
+        s.assets.push(path.to_string());
+        s.cover.clone().ok_or(ApiError::NotFound)
     }
 
     fn download(
@@ -1082,4 +1102,91 @@ fn a_claim_does_not_cancel_a_game_from_the_library() {
     let mut events = Vec::new();
     let result = task.run(&mut |e| events.push(e));
     assert!(result.is_ok(), "{result:?}");
+}
+
+fn cover_png(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let pixels: Vec<u8> = (0..w * h)
+            .flat_map(|i| [(i % 251) as u8, 40, 200])
+            .collect();
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&pixels)
+            .unwrap();
+    }
+    out
+}
+
+fn label_of(root: &Path, stem: &str) -> Option<Vec<u8>> {
+    std::fs::read(root.join(format!("Labels/GB/{stem}.png"))).ok()
+}
+
+#[test]
+fn a_game_without_its_own_label_takes_its_romm_cover() {
+    let d = card();
+    let api = fake();
+    api.cover(cover_png(60, 64));
+    let mut r = runner(d.path(), &api);
+    let events = get(&mut r, 7).unwrap();
+    assert_eq!(
+        api.assets(),
+        vec!["/assets/roms/7/cover/big.png".to_string()]
+    );
+    let label = label_of(d.path(), "Game7").expect("a label made from the cover");
+    assert!(label.starts_with(b"\x89PNG"), "the label is a PNG");
+    let Some(RommEvent::Installed { carts, .. }) = events.first() else {
+        panic!("{events:?}");
+    };
+    let cart = carts.iter().find(|c| c.stem == "Game7").unwrap();
+    assert!(cart.label.is_some(), "the carts sent know the new label");
+}
+
+#[test]
+fn slots_own_label_comes_before_the_romm_cover() {
+    let d = card();
+    let api = fake();
+    api.cover(cover_png(60, 64));
+    let mut r = runner_with(d.path(), &api, landing_label);
+    get(&mut r, 7).unwrap();
+    assert_eq!(label_of(d.path(), "Game7").as_deref(), Some(&b"png"[..]));
+    assert!(api.assets().is_empty(), "{:?}", api.assets());
+}
+
+#[test]
+fn a_label_on_the_card_is_kept_over_the_romm_cover() {
+    let d = card();
+    std::fs::create_dir_all(d.path().join("Labels/GB")).unwrap();
+    std::fs::write(d.path().join("Labels/GB/Game7.png"), b"mine").unwrap();
+    let api = fake();
+    api.cover(cover_png(60, 64));
+    let mut r = runner(d.path(), &api);
+    get(&mut r, 7).unwrap();
+    assert_eq!(label_of(d.path(), "Game7").as_deref(), Some(&b"mine"[..]));
+    assert!(api.assets().is_empty(), "{:?}", api.assets());
+}
+
+#[test]
+fn a_game_without_a_cover_comes_without_a_label() {
+    let d = card();
+    let api = fake();
+    let mut r = runner(d.path(), &api);
+    get(&mut r, 7).unwrap();
+    assert!(d.path().join("Games/GB/Game7.gb").exists());
+    assert_eq!(label_of(d.path(), "Game7"), None);
+    assert!(api.assets().is_empty());
+}
+
+#[test]
+fn a_cover_that_is_not_a_picture_makes_no_label() {
+    let d = card();
+    let api = fake();
+    api.cover(b"<html>not a picture</html>".to_vec());
+    let mut r = runner(d.path(), &api);
+    get(&mut r, 7).unwrap();
+    assert!(d.path().join("Games/GB/Game7.gb").exists());
+    assert_eq!(label_of(d.path(), "Game7"), None);
 }

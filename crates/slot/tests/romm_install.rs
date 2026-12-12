@@ -54,6 +54,7 @@ impl Api for Fake {
             platform_slug: self.slug.into(),
             fs_name: self.name.clone(),
             files: self.files.clone(),
+            cover: None,
         })
     }
     fn download(

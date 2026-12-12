@@ -190,7 +190,9 @@ pub(crate) fn tracking_for(px: f32) -> f32 {
     (px * 0.10).round()
 }
 
-fn wrap(
+/// `text` broken into lines no wider than `max_w`, between words; a word wider than that is
+/// broken too when `break_words` is set.
+pub fn wrap(
     font: &Font,
     text: &str,
     px: f32,

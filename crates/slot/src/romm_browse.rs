@@ -4,7 +4,8 @@
 use slot_store::{Cart, Platform};
 
 use crate::networks::{Line, NetScreen};
-use crate::romm::api::{ApiError, Game};
+use crate::romm::api::{ApiError, Card, Game};
+use crate::romm::art::{ArtSlot, Picture};
 use crate::romm::library::{answers, on_card, size_text, Library};
 
 pub const LOADING: &str = "Reading the library";
@@ -24,6 +25,12 @@ pub const GETTING: &str = "Getting";
 pub const MULTI_FILE: &str = "Not Supported";
 /// A game asked for while another was still coming.
 pub const BUSY: &str = "Busy";
+/// A game's page before RomM told of it.
+pub const READING: &str = "Reading the game";
+pub const PAIR_AGAIN_SHORT: &str = "Pair again";
+pub const GONE: &str = "Game is gone from the server";
+/// How many genres a game's page names.
+const GENRES: usize = 2;
 
 /// What the library pages know besides the library itself.
 pub struct View<'a> {
@@ -170,4 +177,51 @@ pub fn games_screen(
 /// Whether a game may be asked for: not on the card, one file, and nothing else coming.
 pub fn can_get(view: &View, game: &Game) -> bool {
     view.getting.is_none() && !game.multi && !on_card(view.carts.iter().copied(), game)
+}
+
+/// What a game's page shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageView {
+    pub title: String,
+    /// The year, the genres and the size or how the game stands, as RomM told them.
+    pub info: Vec<String>,
+    pub about: String,
+    pub art: Option<Picture>,
+    /// Which picture is shown, and how many there are.
+    pub dots: (usize, usize),
+}
+
+/// A game's page: what the library holds of it at once, then what RomM tells of it. `art` is
+/// its pictures so far, in order, and `shot` the one picked.
+pub fn page_view(
+    view: &View,
+    game: &Game,
+    card: Option<&Card>,
+    failed: Option<&ApiError>,
+    art: &[(ArtSlot, Picture)],
+    shot: usize,
+) -> PageView {
+    let mut info = Vec::new();
+    if let Some(year) = card.and_then(|c| c.year) {
+        info.push(year.to_string());
+    }
+    if let Some(card) = card.filter(|c| !c.genres.is_empty()) {
+        info.push(card.genres[..card.genres.len().min(GENRES)].join(", "));
+    }
+    info.push(game_value(view, game));
+    let about = match (card, failed) {
+        (Some(card), _) => card.summary.clone(),
+        (None, Some(ApiError::Unauthorized | ApiError::Client(403))) => PAIR_AGAIN_SHORT.into(),
+        (None, Some(ApiError::NotFound)) => GONE.into(),
+        (None, Some(_)) => OFFLINE.into(),
+        (None, None) => READING.into(),
+    };
+    let shot = shot.min(art.len().saturating_sub(1));
+    PageView {
+        title: game.name.clone(),
+        info,
+        about: about.split_whitespace().collect::<Vec<_>>().join(" "),
+        art: art.get(shot).map(|(_, p)| p.clone()),
+        dots: (shot, art.len()),
+    }
 }

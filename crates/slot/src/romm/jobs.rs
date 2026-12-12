@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 
 use slot_store::{scan, Cart, Core, Platform};
 
-use super::api::{version_ok, Api, ApiError, Cancel, Install, Outcome, Pending, Poll, SaveApi};
+use super::api::{
+    version_ok, Api, ApiError, Cancel, Card, Install, Outcome, Pending, Poll, SaveApi,
+};
+use super::art::{ArtSlot, Picture};
 use super::conf::RommConf;
 use super::install::{free_space, install, Finished, Stopped};
 use super::library::{fetch, Library};
@@ -55,6 +58,12 @@ pub enum RommJob {
     Library(RommConf),
     /// Puts a game of the library on the card.
     Get {
+        conf: RommConf,
+        rom_id: u64,
+    },
+    /// Reads what RomM tells of a game of the library, and its pictures, for its page: the
+    /// ones kept on the card first. Asking for another game stops the one before.
+    Card {
         conf: RommConf,
         rom_id: u64,
     },
@@ -107,6 +116,22 @@ pub enum RommEvent {
     Got {
         rom_id: u64,
         outcome: Outcome,
+    },
+    /// What RomM tells of a game, for its page.
+    Card {
+        rom_id: u64,
+        card: Card,
+    },
+    /// One of a game's pictures, ready to draw.
+    Art {
+        rom_id: u64,
+        slot: ArtSlot,
+        picture: Picture,
+    },
+    /// A game's page could not be read, and none was kept on the card.
+    CardFailed {
+        rom_id: u64,
+        error: ApiError,
     },
 }
 
@@ -184,7 +209,7 @@ impl Task {
         if let (Outcome::Done, Some(stem), Some(platform)) =
             (&done.outcome, &done.stem, done.platform)
         {
-            self.announce(platform, stem, emit);
+            self.announce(platform, stem, done.cover.as_deref(), emit);
         }
         if !self.report {
             return Ok(done);
@@ -196,15 +221,24 @@ impl Task {
         }
     }
 
-    fn announce(&self, platform: Platform, stem: &str, emit: &mut dyn FnMut(RommEvent)) {
+    fn announce(
+        &self,
+        platform: Platform,
+        stem: &str,
+        cover: Option<&str>,
+        emit: &mut dyn FnMut(RommEvent),
+    ) {
         let Ok(mut carts) = scan(&self.root) else {
             return;
         };
         let cart = carts
             .iter()
             .find(|c| c.platform == platform && c.stem == stem);
-        let labeled =
-            !self.cancel.is_set() && cart.is_some_and(|cart| (self.label)(&self.root, cart));
+        let labeled = !self.cancel.is_set()
+            && cart.is_some_and(|cart| {
+                (self.label)(&self.root, cart)
+                    || cover_label(&self.root, self.api.as_ref(), cart, cover)
+            });
         if labeled {
             carts = scan(&self.root).unwrap_or(carts);
         }
@@ -213,6 +247,40 @@ impl Task {
             platform,
             stem: stem.to_string(),
         });
+    }
+}
+
+/// Makes a game's label from its RomM cover, when slot's own art had none for it. A label
+/// already on the card stays.
+fn cover_label(root: &Path, api: &dyn Api, cart: &Cart, cover: Option<&str>) -> bool {
+    use crate::art::make;
+    let Some(cover) = cover.filter(|_| cart.label.is_none()) else {
+        return false;
+    };
+    let bytes = match api.asset(cover) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            eprintln!("slot: romm: cover label: {}: {e:?}", cart.stem);
+            return false;
+        }
+    };
+    let Some(png) = make::real_label(&bytes, cart.platform) else {
+        eprintln!("slot: romm: cover label: {}: not a picture", cart.stem);
+        return false;
+    };
+    let path = make::label_path(root, cart);
+    match make::write_new(&path, &png) {
+        Ok(true) => {
+            let mut labeled = cart.clone();
+            labeled.label = Some(path);
+            let _ = crate::label_cache::label_art(root, &labeled);
+            true
+        }
+        Ok(false) => false,
+        Err(e) => {
+            eprintln!("slot: romm: cover label: {}: {e}", cart.stem);
+            false
+        }
     }
 }
 
@@ -809,6 +877,26 @@ fn library_job(runner: &Runner, conf: RommConf, back: Sender<Work>, tx: Sender<R
     });
 }
 
+/// Reads a game's page on its own thread, until `stop` is set.
+fn card_job(
+    runner: &Runner,
+    conf: RommConf,
+    rom_id: u64,
+    stop: Arc<AtomicBool>,
+    tx: Sender<RommEvent>,
+) {
+    let (saves, root) = (runner.saves.clone(), runner.root.clone());
+    std::thread::spawn(move || {
+        let api = saves(&conf);
+        let halted = || stop.load(Ordering::SeqCst);
+        super::art::read(api.as_ref(), &root, rom_id, &halted, &mut |e| {
+            if !halted() {
+                let _ = tx.send(e);
+            }
+        });
+    });
+}
+
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -840,6 +928,7 @@ fn work(mut runner: Runner, back: Sender<Work>, rx: Receiver<Work>, tx: Sender<R
     let mut live = false;
     let mut saving = false;
     let mut browsing = false;
+    let mut card_stop: Arc<AtomicBool> = Arc::default();
     let mut saves_later: VecDeque<RommJob> = VecDeque::new();
     loop {
         let job = match later.pop_front() {
@@ -878,12 +967,14 @@ fn work(mut runner: Runner, back: Sender<Work>, rx: Receiver<Work>, tx: Sender<R
                 }
             }
             Work::Job(RommJob::Stop) => {
+                card_stop.store(true, Ordering::SeqCst);
                 live = false;
                 line.close();
                 runner.stop();
                 runner.halt.store(false, Ordering::SeqCst);
             }
             Work::Job(RommJob::Disconnect(conf)) => {
+                card_stop.store(true, Ordering::SeqCst);
                 line.close();
                 runner.disconnect(&conf, &mut emit);
                 runner.halt.store(false, Ordering::SeqCst);
@@ -910,6 +1001,11 @@ fn work(mut runner: Runner, back: Sender<Work>, rx: Receiver<Work>, tx: Sender<R
                 }
             }
             Work::LibraryDone => browsing = false,
+            Work::Job(RommJob::Card { conf, rom_id }) => {
+                card_stop.store(true, Ordering::SeqCst);
+                card_stop = Arc::default();
+                card_job(&runner, conf, rom_id, card_stop.clone(), tx.clone());
+            }
             Work::Job(RommJob::Get { conf, rom_id }) => match runner.get(&conf, rom_id) {
                 Some(task) => {
                     emit(RommEvent::Getting {

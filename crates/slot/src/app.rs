@@ -465,6 +465,15 @@ pub enum Phase {
         at: usize,
         query: String,
     },
+    /// A game's page in the RomM library, opened from row `at` of `RommGames`, showing its
+    /// picture `shot`: the cover, then the screenshots.
+    RommGame {
+        platform: Platform,
+        at: usize,
+        query: String,
+        rom_id: u64,
+        shot: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -483,6 +492,17 @@ pub struct PairView {
 pub struct PairFaces {
     pub qr: Option<slot_ui::NetFace>,
     pub lines: Vec<(slot_ui::PairSlot, slot_ui::NetFace)>,
+}
+
+/// A RomM game's page made into faces.
+#[derive(Clone, Debug, Default)]
+pub struct GameFaces {
+    pub art: Option<slot_ui::NetFace>,
+    pub title: Option<slot_ui::NetFace>,
+    pub info: Vec<slot_ui::NetFace>,
+    pub about: Option<slot_ui::NetFace>,
+    /// Which picture is shown, and how many there are.
+    pub dots: (usize, usize),
 }
 
 /// The games of a system a search found, by the library's turn, system and search.
@@ -876,6 +896,11 @@ pub struct App {
     romm_getting: Option<u64>,
     romm_said: Option<(u64, String)>,
     romm_found: std::cell::RefCell<Option<RommFound>>,
+    /// What RomM told of the game whose page is open, and its pictures so far, in order.
+    romm_card: Option<crate::romm::Card>,
+    romm_card_failed: Option<crate::romm::ApiError>,
+    romm_art: Vec<(crate::romm::art::ArtSlot, crate::romm::art::Picture)>,
+    game_faces: Option<GameFaces>,
     pair_screen: PairScreen,
     pair_faces: Option<PairFaces>,
     fetch_art: Option<FetchArt>,
@@ -1112,6 +1137,10 @@ impl App {
             romm_getting: None,
             romm_said: None,
             romm_found: std::cell::RefCell::new(None),
+            romm_card: None,
+            romm_card_failed: None,
+            romm_art: Vec::new(),
+            game_faces: None,
             pair_screen: PairScreen::Starting,
             pair_faces: None,
             fetch_art: None,
@@ -6603,6 +6632,7 @@ impl App {
             Phase::RommPair => self.pair_input(action),
             Phase::RommShelves { .. } => self.romm_shelves_input(action),
             Phase::RommGames { .. } => self.romm_games_input(action),
+            Phase::RommGame { .. } => self.romm_game_input(action),
             _ => {}
         }
     }
@@ -8739,6 +8769,7 @@ impl App {
                 | Phase::RommPair
                 | Phase::RommShelves { .. }
                 | Phase::RommGames { .. }
+                | Phase::RommGame { .. }
                 | Phase::Polaroids { .. }
                 | Phase::SetClock { .. }
         );
@@ -9026,6 +9057,10 @@ impl App {
             | Phase::RommShelves { .. }
             | Phase::RommGames { .. } => {
                 self.draw_networks(out);
+                return self.hud.draw(self.canvas(), self.now(), out);
+            }
+            Phase::RommGame { .. } => {
+                self.draw_game_page(out);
                 return self.hud.draw(self.canvas(), self.now(), out);
             }
             Phase::RommPair => {
@@ -11818,6 +11853,7 @@ impl App {
                 | Phase::RommPair
                 | Phase::RommShelves { .. }
                 | Phase::RommGames { .. }
+                | Phase::RommGame { .. }
                 | Phase::Unwrap { .. }
         ) && self.seated_cart().is_none()
             && !self.link_active()
@@ -14329,16 +14365,8 @@ impl App {
                 else {
                     return;
                 };
-                if !crate::romm_browse::can_get(&self.romm_view(), game) {
-                    return;
-                }
                 let rom_id = game.id;
-                self.romm_getting = Some(rom_id);
-                self.romm_said = None;
-                self.romm_jobs.ask(RommJob::Get {
-                    conf: self.romm.clone(),
-                    rom_id,
-                });
+                self.open_game_page(platform, at, query, rom_id);
             }
             _ => {
                 if let Some(at) = self.romm_step(at, found.len() + 1, &action) {
@@ -14350,6 +14378,139 @@ impl App {
                 }
             }
         }
+    }
+
+    fn open_game_page(&mut self, platform: Platform, at: usize, query: String, rom_id: u64) {
+        self.romm_card = None;
+        self.romm_card_failed = None;
+        self.romm_art.clear();
+        self.phase = Phase::RommGame {
+            platform,
+            at,
+            query,
+            rom_id,
+            shot: 0,
+        };
+        self.romm_jobs.ask(RommJob::Card {
+            conf: self.romm.clone(),
+            rom_id,
+        });
+    }
+
+    /// The game whose page is open, as the library holds it.
+    fn romm_page_game(&self) -> Option<&crate::romm::Game> {
+        let Phase::RommGame {
+            platform,
+            at,
+            ref query,
+            rom_id,
+            ..
+        } = self.phase
+        else {
+            return None;
+        };
+        let lib = self.romm_library.as_ref()?;
+        let found = self.romm_found(platform, query);
+        found
+            .get(at.wrapping_sub(1))
+            .and_then(|&i| lib.games.get(i))
+            .filter(|g| g.id == rom_id)
+            .or_else(|| lib.games.iter().find(|g| g.id == rom_id))
+    }
+
+    fn romm_page_rom(&self) -> Option<u64> {
+        match self.phase {
+            Phase::RommGame { rom_id, .. } => Some(rom_id),
+            _ => None,
+        }
+    }
+
+    fn romm_game_input(&mut self, action: Action) {
+        let Phase::RommGame {
+            platform,
+            at,
+            ref query,
+            rom_id,
+            shot,
+        } = self.phase
+        else {
+            return;
+        };
+        let query = query.clone();
+        let n = self.romm_art.len();
+        let shot = shot.min(n.saturating_sub(1));
+        match action {
+            Action::GbaDown(Btn::B) | Action::QuickMenu => {
+                self.phase = Phase::RommGames {
+                    platform,
+                    at,
+                    query,
+                };
+            }
+            Action::GbaDown(Btn::A) => {
+                let can = self
+                    .romm_page_game()
+                    .is_some_and(|g| crate::romm_browse::can_get(&self.romm_view(), g));
+                if can {
+                    self.romm_getting = Some(rom_id);
+                    self.romm_said = None;
+                    self.romm_jobs.ask(RommJob::Get {
+                        conf: self.romm.clone(),
+                        rom_id,
+                    });
+                }
+            }
+            Action::GbaDown(btn @ (Btn::Left | Btn::Right)) if n > 1 => {
+                let shot = match btn {
+                    Btn::Left => (shot + n - 1) % n,
+                    _ => (shot + 1) % n,
+                };
+                self.phase = Phase::RommGame {
+                    platform,
+                    at,
+                    query,
+                    rom_id,
+                    shot,
+                };
+            }
+            _ => {}
+        }
+    }
+
+    /// What the open game's page shows.
+    pub fn game_page_view(&self) -> Option<crate::romm_browse::PageView> {
+        let Phase::RommGame { shot, .. } = self.phase else {
+            return None;
+        };
+        let game = self.romm_page_game()?;
+        Some(crate::romm_browse::page_view(
+            &self.romm_view(),
+            game,
+            self.romm_card.as_ref(),
+            self.romm_card_failed.as_ref(),
+            &self.romm_art,
+            shot,
+        ))
+    }
+
+    pub fn set_game_faces(&mut self, faces: Option<GameFaces>) {
+        self.game_faces = faces;
+    }
+
+    fn draw_game_page(&self, out: &mut Vec<Draw>) {
+        let faces = self.game_faces.clone().unwrap_or_default();
+        slot_ui::GamePage {
+            art: faces.art,
+            title: faces.title,
+            info: &faces.info,
+            about: faces.about,
+            dots: faces.dots,
+            ground: self.menu_ground(),
+            canvas: self.canvas(),
+        }
+        .draw(out);
+        draw_empty_slot(self.canvas(), self.slot_faces, out);
+        self.draw_network_legends(out);
     }
 
     fn open_networks(&mut self) {
@@ -14828,6 +14989,36 @@ impl App {
                         crate::romm::Outcome::Failed(why) => Some((rom_id, why)),
                     };
                 }
+                RommEvent::Card { rom_id, card } if self.romm_page_rom() == Some(rom_id) => {
+                    if let Some(was) = &self.romm_card {
+                        self.romm_art
+                            .retain(|(slot, _)| !crate::romm::art::moved(was, &card, *slot));
+                    }
+                    self.romm_card = Some(card);
+                    self.romm_card_failed = None;
+                }
+                RommEvent::Art {
+                    rom_id,
+                    slot,
+                    picture,
+                } if self.romm_page_rom() == Some(rom_id) => {
+                    use crate::romm::art::ArtSlot;
+                    let rank = |s: &ArtSlot| match s {
+                        ArtSlot::Cover => 0,
+                        ArtSlot::Shot(n) => n + 1,
+                    };
+                    match self.romm_art.iter_mut().find(|(s, _)| *s == slot) {
+                        Some(kept) => kept.1 = picture,
+                        None => {
+                            self.romm_art.push((slot, picture));
+                            self.romm_art.sort_by_key(|(s, _)| rank(s));
+                        }
+                    }
+                }
+                RommEvent::CardFailed { rom_id, error } if self.romm_page_rom() == Some(rom_id) => {
+                    self.romm_card_failed = Some(error);
+                }
+                RommEvent::Card { .. } | RommEvent::Art { .. } | RommEvent::CardFailed { .. } => {}
                 RommEvent::Note(note) => self.romm_note = Some(note),
                 RommEvent::NoteCleared => self.romm_note = None,
                 RommEvent::Online(up) => self.romm_online = up,
@@ -15213,9 +15404,13 @@ impl App {
                 query,
             } => {
                 let found = self.romm_found(*platform, query);
-                let game = found
+                found
                     .get(at - 1)
-                    .and_then(|&i| self.romm_library.as_ref()?.games.get(i))?;
+                    .and_then(|&i| self.romm_library.as_ref()?.games.get(i))
+                    .map(|_| "Open")
+            }
+            Phase::RommGame { .. } => {
+                let game = self.romm_page_game()?;
                 crate::romm_browse::can_get(&self.romm_view(), game).then_some("Get")
             }
             _ => None,
@@ -15292,6 +15487,12 @@ impl App {
         }
         .draw(out);
         draw_empty_slot(self.canvas(), self.slot_faces, out);
+        self.draw_network_legends(out);
+    }
+
+    /// The legends of the network and RomM library pages: Back or Cancel on the left, what A
+    /// does on the right.
+    fn draw_network_legends(&self, out: &mut Vec<Draw>) {
         let Some(faces) = &self.quick_menu_faces else {
             return;
         };

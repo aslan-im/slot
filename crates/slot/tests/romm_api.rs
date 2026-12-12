@@ -1,6 +1,6 @@
 use slot::romm::api::{
-    content_path, device_name, parse_installs, parse_pending, parse_poll, parse_rom, parse_version,
-    report_body, status_error,
+    asset_path, content_path, device_name, parse_card, parse_installs, parse_pending, parse_poll,
+    parse_rom, parse_version, report_body, status_error,
 };
 use slot::romm::{http_api, version_ok, ApiError, Outcome, Poll, RomFile, RommConf};
 
@@ -122,6 +122,86 @@ fn builds_requests() {
     );
 }
 
+/// A game as `GET /api/roms/{id}` gives it, cut to the fields a page reads and a few beside.
+const ROM: &str = r#"{
+    "id": 263, "platform_slug": "gba", "name": "ChuChu Rocket!", "fs_name": "ChuChu Rocket! (Europe).gba",
+    "fs_name_no_ext": "ChuChu Rocket! (Europe)", "fs_size_bytes": 4194304,
+    "summary": "  Guide the mice\nto the rockets.  ",
+    "metadatum": {"rom_id": 263, "genres": ["Puzzle", "Strategy"],
+        "first_release_date": 992131200000, "average_rating": 70.1},
+    "path_cover_large": "/assets/romm/resources/roms/4/263/cover/big.png?ts=2026-12-10 19:27:12",
+    "path_cover_small": "/assets/romm/resources/roms/4/263/cover/small.png?ts=2026-12-10 19:27:12",
+    "url_cover": "https://elsewhere.example/media.php?pass=x",
+    "merged_screenshots": ["/assets/romm/resources/roms/4/263/screenshots/0.jpg",
+        "https://elsewhere.example/shot.png"]
+}"#;
+
+#[test]
+fn a_card_reads_what_a_page_shows() {
+    let card = parse_card(ROM).unwrap();
+    assert_eq!(card.id, 263);
+    assert_eq!(card.name, "ChuChu Rocket!");
+    assert_eq!(card.summary, "Guide the mice\nto the rockets.");
+    assert_eq!(card.genres, vec!["Puzzle", "Strategy"]);
+    assert_eq!(card.year, Some(2001), "992131200000 ms is June 2001");
+    assert_eq!(card.size, 4194304);
+    assert_eq!(
+        card.cover.as_deref(),
+        Some("/assets/romm/resources/roms/4/263/cover/big.png?ts=2026-12-10 19:27:12")
+    );
+    assert_eq!(
+        card.shots,
+        vec!["/assets/romm/resources/roms/4/263/screenshots/0.jpg"],
+        "a picture elsewhere is left out"
+    );
+}
+
+#[test]
+fn a_card_without_metadata_still_reads() {
+    let card = parse_card(
+        r#"{"id": 5, "name": "", "fs_name_no_ext": "Hack (T-Rus)", "metadatum": null,
+            "path_cover_large": null, "path_cover_small": "/assets/s.png",
+            "merged_screenshots": null, "summary": null}"#,
+    )
+    .unwrap();
+    assert_eq!(card.name, "Hack (T-Rus)");
+    assert_eq!(card.summary, "");
+    assert!(card.genres.is_empty());
+    assert_eq!(card.year, None);
+    assert_eq!(
+        card.cover.as_deref(),
+        Some("/assets/s.png"),
+        "the small cover will do"
+    );
+    assert!(card.shots.is_empty());
+    assert_eq!(parse_card("{}"), Err(ApiError::Server(200)));
+}
+
+#[test]
+fn a_rom_knows_its_large_cover() {
+    let rom = parse_rom(ROM).unwrap();
+    assert_eq!(
+        rom.cover.as_deref(),
+        Some("/assets/romm/resources/roms/4/263/cover/big.png?ts=2026-12-10 19:27:12")
+    );
+}
+
+#[test]
+fn only_pictures_on_the_server_are_asked_for() {
+    assert_eq!(
+        asset_path("/assets/a/big.png?ts=2026-12-10 19:27:12").as_deref(),
+        Some("/assets/a/big.png?ts=2026-12-10%2019:27:12")
+    );
+    assert_eq!(
+        asset_path("/assets/caf\u{e9}.png").as_deref(),
+        Some("/assets/caf%C3%A9.png")
+    );
+    assert_eq!(asset_path("https://elsewhere.example/a.png"), None);
+    assert_eq!(asset_path("//elsewhere.example/a.png"), None);
+    assert_eq!(asset_path("assets/a.png"), None);
+    assert_eq!(asset_path("/a?u=http://elsewhere.example"), None);
+}
+
 mod loopback {
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -189,6 +269,36 @@ mod loopback {
         assert_eq!(http_api(&conf).claim(), Ok(vec![]));
         let request = rx.recv().unwrap().to_ascii_lowercase();
         assert!(request.contains("authorization: bearer secret-token"));
+    }
+
+    #[test]
+    fn a_picture_is_asked_for_with_the_bearer_and_its_bytes_kept() {
+        let (conf, rx) = serve(
+            b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\n\x89PNG",
+            false,
+        );
+        let got = slot::romm::sync_api(&conf).asset("/assets/c/big.png?ts=1 2");
+        assert_eq!(got, Ok(b"\x89PNG".to_vec()));
+        let request = rx.recv().unwrap();
+        assert!(
+            request.starts_with("GET /assets/c/big.png?ts=1%202 "),
+            "{request}"
+        );
+        assert!(request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer secret-token"));
+    }
+
+    #[test]
+    fn a_picture_elsewhere_is_not_asked_for() {
+        let conf = RommConf {
+            protocol: Protocol::Http,
+            server: "127.0.0.1".into(),
+            port: Some(9),
+            ..RommConf::default()
+        };
+        let got = http_api(&conf).asset("https://elsewhere.example/a.png");
+        assert_eq!(got, Err(ApiError::NotFound));
     }
 
     #[test]

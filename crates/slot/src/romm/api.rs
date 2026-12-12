@@ -62,6 +62,25 @@ pub struct RomInfo {
     pub platform_slug: String,
     pub fs_name: String,
     pub files: Vec<RomFile>,
+    /// Where on the server its large cover is, when it has one.
+    pub cover: Option<String>,
+}
+
+/// What RomM tells of one game, for its page in the library.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Card {
+    pub id: u64,
+    pub name: String,
+    pub summary: String,
+    pub genres: Vec<String>,
+    /// The year it first came out, when RomM knows it.
+    pub year: Option<i64>,
+    /// The size of its file, in bytes, or 0 when RomM did not say.
+    pub size: u64,
+    /// Where on the server its cover is, when it has one.
+    pub cover: Option<String>,
+    /// Where on the server its screenshots are.
+    pub shots: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -124,6 +143,10 @@ pub trait Api: Send {
     ) -> Result<(), ApiError>;
     fn report(&self, id: &str, outcome: &Outcome) -> Result<(), ApiError>;
     fn delete_device(&self) -> Result<(), ApiError>;
+    /// A picture RomM keeps, such as a cover, by its path on the server.
+    fn asset(&self, _path: &str) -> Result<Vec<u8>, ApiError> {
+        Err(ApiError::NotFound)
+    }
 }
 
 /// A system in the RomM library that slot plays.
@@ -211,6 +234,14 @@ pub trait SaveApi: Send {
     fn save_content(&self, save_id: u64) -> Result<Vec<u8>, ApiError>;
     fn downloaded(&self, save_id: u64, content_hash: &str) -> Result<(), ApiError>;
     fn complete(&self, session: u64, done: usize, failed: usize) -> Result<(), ApiError>;
+    /// What RomM tells of one game, for its page.
+    fn card(&self, _rom_id: u64) -> Result<Card, ApiError> {
+        Err(ApiError::NotFound)
+    }
+    /// A picture RomM keeps, such as a cover, by its path on the server.
+    fn asset(&self, _path: &str) -> Result<Vec<u8>, ApiError> {
+        Err(ApiError::NotFound)
+    }
 }
 
 /// The system a RomM platform is, by its slug or its folder's. Only the systems whose saves are
@@ -473,7 +504,69 @@ pub fn parse_rom(json: &str) -> Result<RomInfo, ApiError> {
                     .collect()
             })
             .unwrap_or_default(),
+        cover: v["path_cover_large"]
+            .as_str()
+            .filter(|p| asset_path(p).is_some())
+            .map(str::to_string),
     })
+}
+
+/// The year a RomM date in milliseconds since 1970 falls in.
+fn year_of(ms: i64) -> i64 {
+    slot_store::civil_from_days(ms.div_euclid(1000).div_euclid(86_400)).0
+}
+
+pub fn parse_card(json: &str) -> Result<Card, ApiError> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| ApiError::Server(200))?;
+    let s = |k: &str| v[k].as_str().unwrap_or_default().trim().to_string();
+    let meta = &v["metadatum"];
+    let date = &meta["first_release_date"];
+    let ms = date.as_i64().or_else(|| date.as_f64().map(|f| f as i64));
+    let path = |p: &serde_json::Value| {
+        p.as_str()
+            .filter(|p| asset_path(p).is_some())
+            .map(str::to_string)
+    };
+    Ok(Card {
+        id: v["id"].as_u64().ok_or(ApiError::Server(200))?,
+        name: Some(s("name"))
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| s("fs_name_no_ext")),
+        summary: s("summary"),
+        genres: meta["genres"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| g.as_str().map(str::trim))
+            .filter(|g| !g.is_empty())
+            .map(str::to_string)
+            .collect(),
+        year: ms.map(year_of),
+        size: v["fs_size_bytes"].as_u64().unwrap_or(0),
+        cover: path(&v["path_cover_large"]).or_else(|| path(&v["path_cover_small"])),
+        shots: v["merged_screenshots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(path)
+            .collect(),
+    })
+}
+
+/// A picture's path on the RomM server, made safe to ask for: only a path on the server
+/// itself, never a link elsewhere, with spaces and the like written as `%XX`.
+pub fn asset_path(path: &str) -> Option<String> {
+    if !path.starts_with('/') || path.starts_with("//") || path.contains("://") {
+        return None;
+    }
+    let mut out = String::new();
+    for byte in path.bytes() {
+        match byte {
+            0x21..=0x7E => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    Some(out)
 }
 
 pub fn bearer(token: Option<&str>) -> Option<String> {
@@ -660,17 +753,27 @@ impl HttpApi {
     }
 }
 
-fn bytes(mut reply: Reply) -> Result<Vec<u8>, ApiError> {
+fn bytes(mut reply: Reply, limit: u64) -> Result<Vec<u8>, ApiError> {
     reply
         .body_mut()
         .with_config()
-        .limit(MAX_SAVE)
+        .limit(limit)
         .read_to_vec()
         .map_err(|_| ApiError::Offline)
 }
 
 /// The most a save fetched from RomM may hold. A GBA save is 128 KiB at most.
 const MAX_SAVE: u64 = 4 * 1024 * 1024;
+
+/// The most a picture fetched from RomM may hold. A large cover is about 1 MB.
+pub const MAX_ASSET: u64 = 8 * 1024 * 1024;
+
+impl HttpApi {
+    fn asset_bytes(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        let path = asset_path(path).ok_or(ApiError::NotFound)?;
+        bytes(ok(self.get(&path)?)?, MAX_ASSET)
+    }
+}
 
 fn ok(reply: Reply) -> Result<Reply, ApiError> {
     match reply.status().as_u16() {
@@ -782,6 +885,10 @@ impl Api for HttpApi {
         let path = format!("/api/devices/{}", self.device()?);
         ok(self.bodyless("DELETE", &path)?).map(|_| ())
     }
+
+    fn asset(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        self.asset_bytes(path)
+    }
 }
 
 impl SaveApi for HttpApi {
@@ -833,7 +940,7 @@ impl SaveApi for HttpApi {
             "/api/saves/{save_id}/content?device_id={}&optimistic=false",
             percent_encode(self.device()?)
         );
-        bytes(ok(self.get(&path)?)?)
+        bytes(ok(self.get(&path)?)?, MAX_SAVE)
     }
 
     fn downloaded(&self, save_id: u64, content_hash: &str) -> Result<(), ApiError> {
@@ -851,5 +958,13 @@ impl SaveApi for HttpApi {
         .to_string();
         let path = format!("/api/sync/sessions/{session}/complete");
         ok(self.with_json("POST", &path, self.token.as_deref(), body)?).map(|_| ())
+    }
+
+    fn card(&self, rom_id: u64) -> Result<Card, ApiError> {
+        parse_card(&text(ok(self.get(&format!("/api/roms/{rom_id}"))?)?)?)
+    }
+
+    fn asset(&self, path: &str) -> Result<Vec<u8>, ApiError> {
+        self.asset_bytes(path)
     }
 }

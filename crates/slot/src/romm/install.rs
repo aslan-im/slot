@@ -19,6 +19,8 @@ pub struct Finished {
     pub outcome: Outcome,
     pub stem: Option<String>,
     pub platform: Option<Platform>,
+    /// Where on the RomM server the game's cover is, for its label.
+    pub cover: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +70,7 @@ fn failed(reason: &str) -> Result<Finished, Stopped> {
         outcome: Outcome::Failed(reason.to_string()),
         stem: None,
         platform: None,
+        cover: None,
     })
 }
 
@@ -158,6 +161,7 @@ pub fn install(
             outcome: Outcome::AlreadyInstalled,
             stem: None,
             platform: None,
+            cover: None,
         });
     }
 
@@ -193,6 +197,7 @@ pub fn install(
             outcome: Outcome::AlreadyInstalled,
             stem: None,
             platform: None,
+            cover: None,
         });
     }
     if cancel.is_set() {
@@ -217,6 +222,7 @@ pub fn install(
         outcome: Outcome::Done,
         stem: rom_stem,
         platform: Some(platform),
+        cover: rom.cover,
     })
 }
 

@@ -2,13 +2,15 @@ use std::collections::HashMap;
 
 use slot_gfx::{Compositor, TexId};
 use slot_ui::{
-    footer_ink, keyboard_cap_faces, keyboard_faces, keyboard_text_face, menu_detail_face,
+    footer_ink, game_about_face, game_about_top, game_info_face, game_text_bottom, game_text_width,
+    game_title_face, keyboard_cap_faces, keyboard_faces, keyboard_text_face, menu_detail_face,
     menu_face, net_bars_face, net_lock_face, pair_face, pair_text_width, prompt_legends,
     quick_value_face, toast_face_text, Keyboard, NetFace, NetIcons, NetLine, Toast, UndoFace,
 };
 
-use crate::app::{App, NetLegends, PairFaces, PairView};
+use crate::app::{App, GameFaces, NetLegends, PairFaces, PairView};
 use crate::networks::{Line, SCANNING_MESSAGE, WIFI_OFF_MESSAGE};
+use crate::romm_browse::PageView;
 
 #[derive(PartialEq)]
 struct KeyShape {
@@ -46,6 +48,10 @@ pub struct NetworkSync {
     collection_said: u64,
     pair: Option<PairView>,
     pair_pool: Vec<TexId>,
+    page: Option<PageView>,
+    page_pool: Vec<TexId>,
+    page_art: Option<TexId>,
+    page_faces: GameFaces,
 }
 
 fn reuse(compositor: &mut Compositor, spare: &mut Vec<TexId>, face: &UndoFace) -> NetFace {
@@ -70,6 +76,7 @@ impl NetworkSync {
         self.sync_forgotten(app, compositor);
         self.sync_collection_toast(app, compositor);
         self.sync_pair(app, compositor);
+        self.sync_game_page(app, compositor);
         let Some(screen) = app.network_screen() else {
             return;
         };
@@ -226,6 +233,82 @@ impl NetworkSync {
             .collect();
         app.set_pair_faces(Some(PairFaces { qr, lines }));
         self.pair = Some(now);
+    }
+
+    fn sync_game_page(&mut self, app: &mut App, compositor: &mut Compositor) {
+        let view = app.game_page_view();
+        if view == self.page {
+            return;
+        }
+        let Some(now) = view else {
+            self.page = None;
+            app.set_game_faces(None);
+            return;
+        };
+        if !self.statics {
+            self.statics = true;
+            self.load_statics(app, compositor);
+        }
+        let canvas = app.canvas();
+        let max_w = game_text_width(canvas);
+        let same_text = self
+            .page
+            .as_ref()
+            .is_some_and(|p| p.title == now.title && p.info == now.info && p.about == now.about);
+        if !same_text {
+            let mut at = 0;
+            let pool = &mut self.page_pool;
+            let mut up = |face: &UndoFace| -> Option<NetFace> {
+                if face.w == 0 || face.h == 0 {
+                    return None;
+                }
+                let id = match pool.get(at) {
+                    Some(&id) => {
+                        compositor.update_texture(id, face.w, face.h, &face.rgba);
+                        id
+                    }
+                    None => {
+                        let id = compositor.create_texture(face.w, face.h, &face.rgba);
+                        pool.push(id);
+                        id
+                    }
+                };
+                at += 1;
+                Some((id, face.w, face.h))
+            };
+            let title = up(&game_title_face(&now.title, max_w));
+            let info: Vec<NetFace> = now
+                .info
+                .iter()
+                .filter(|fact| !fact.is_empty())
+                .filter_map(|fact| up(&game_info_face(fact, max_w)))
+                .collect();
+            let tall: Vec<u32> = info.iter().map(|f| f.2).collect();
+            let top = game_about_top(canvas, title.map(|t| t.2), &tall);
+            let room = game_text_bottom(canvas) - top;
+            self.page_faces.about = up(&game_about_face(&now.about, max_w, room));
+            self.page_faces.title = title;
+            self.page_faces.info = info;
+        }
+        if self.page.as_ref().map(|p| &p.art) != Some(&now.art) {
+            self.page_faces.art = now.art.as_ref().map(|p| {
+                let id = match self.page_art {
+                    Some(id) => {
+                        compositor.update_texture(id, p.w, p.h, &p.rgba);
+                        id
+                    }
+                    None => {
+                        let id = compositor.create_texture(p.w, p.h, &p.rgba);
+                        self.page_art = Some(id);
+                        id
+                    }
+                };
+                (id, p.w, p.h)
+            });
+        }
+        self.page_faces.dots = now.dots;
+        app.set_game_faces(Some(self.page_faces.clone()));
+        self.page = Some(now);
     }
 
     fn sync_collection_toast(&mut self, app: &App, compositor: &mut Compositor) {

@@ -121,11 +121,16 @@ Tools → RomM → Library shows the Game Boy, Game Boy Color and Game Boy Advan
 
 1. Pick a system to see its games, by name.
 2. The first row, Search, opens the keyboard. Type any words of a game's name or file. Leave it empty to see every game again.
-3. Press A on a game to put it on the card. Its row reads Getting until it arrives on the shelf, and then On Card.
+3. Press A on a game to open its page: its cover, year, genres, size and description, as your RomM server has them.
+4. On the page, Left and Right turn from the cover to the screenshots and back. Press A to put the game on the card. The page reads Getting until it arrives on the shelf, and then On Card. B goes back to the same game in the list.
 
-Left and Right move a screen of games at a time. B goes back a page.
+In the list, Left and Right move a screen of games at a time. B goes back a page.
+
+When slot's own label art has nothing for a game you get, its RomM cover becomes the cartridge label, cut to the label's shape. A label already on the card stays.
 
 A game of many files reads Not Supported, as slot installs one file per game. One game comes at a time.
+
+slot keeps the pages you open in `Cache/romm-art/`, made small enough for the screen, up to about 50 MB; the ones you looked at longest ago go first. A page you opened before shows at once, even with no network.
 
 slot keeps the last whole library it read in `Cache/romm-library.json`. The list shows from it at once, even with no network, while slot reads the server again in the background. A list read partway, because the connection dropped, is not kept.
 

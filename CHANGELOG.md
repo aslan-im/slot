@@ -9,6 +9,8 @@
 - A save from RomM replaces yours only if yours has not changed since it last matched RomM's on this console. Otherwise, or when this console has never synced it, the game shows up in Conflicts.
 - Devices paired before this have to pair again so RomM lets them read and write saves.
 - Library in Settings → Tools → RomM lists the GB, GBC and GBA games on your server by system. Search finds them by name, and A puts one on the card. The last list read is kept on the card, so it shows at once and without a network.
+- A game in the library opens its page: cover, year, genres, size and description from RomM, with Left and Right for its screenshots and A to get it. Pages are kept in `Cache/romm-art/`, up to about 50 MB.
+- A game got from RomM that slot's own label art has nothing for, such as a fan translation, takes its RomM cover as its label.
 - The save sync and the library are ported from [unslot](https://github.com/cloudwithax/unslot) by cloudwithax (GPL-3.0).
 
 ## [1.16.0](https://github.com/slot-cfw/slot/releases/tag/v1.16.0)

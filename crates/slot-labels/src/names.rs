@@ -1,5 +1,7 @@
-//! No-Intro dumps by title. A translation, a hack or a bad dump has a checksum no dump has, so its
-//! label is the one of the game it was made from, found by the title in its filename.
+//! No-Intro dumps by game code and by title. A translation, a hack, a trimmed or a bad dump has a
+//! checksum no dump has, so its label is the one of the game it was made from: found by the game
+//! code in its header, which a translation or a trimmed dump keeps, else by the title in its
+//! filename.
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -11,27 +13,54 @@ const TABLE: &str = include_str!("../data/nointro.tsv");
 
 type Dumps = Vec<(u32, &'static str)>;
 
-fn table() -> &'static HashMap<(&'static str, String), Dumps> {
-    static TITLES: OnceLock<HashMap<(&'static str, String), Dumps>> = OnceLock::new();
-    TITLES.get_or_init(|| {
-        let mut titles: HashMap<(&'static str, String), Dumps> = HashMap::new();
+#[derive(Default)]
+struct Table {
+    titles: HashMap<(&'static str, String), Dumps>,
+    codes: HashMap<(&'static str, &'static str), Dumps>,
+}
+
+fn table() -> &'static Table {
+    static TABLE_: OnceLock<Table> = OnceLock::new();
+    TABLE_.get_or_init(|| {
+        let mut table = Table::default();
         for line in TABLE.lines().filter(|l| !l.starts_with('#')) {
-            let mut parts = line.splitn(3, '\t');
-            let (Some(platform), Some(crc), Some(name)) =
-                (parts.next(), parts.next(), parts.next())
+            let mut parts = line.splitn(4, '\t');
+            let (Some(platform), Some(crc), Some(code), Some(name)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
             else {
                 continue;
             };
             let Ok(crc) = u32::from_str_radix(crc, 16) else {
                 continue;
             };
-            titles
+            table
+                .titles
                 .entry((platform, title(name)))
                 .or_default()
                 .push((crc, name));
+            if is_code(code) {
+                table
+                    .codes
+                    .entry((platform, code))
+                    .or_default()
+                    .push((crc, name));
+            }
         }
-        titles
+        // Prototypes, kiosk demos and test carts borrow other games' codes: a code that names
+        // more than one game names none.
+        table
+            .codes
+            .retain(|_, dumps| dumps.iter().all(|(_, n)| title(n) == title(dumps[0].1)));
+        table
     })
+}
+
+/// A retail GBA game code: four capital letters or digits.
+fn is_code(code: &str) -> bool {
+    code.len() == 4
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
 /// The table's names for a cart's platform, its own first. Game Boy and Game Boy Color share ROM
@@ -107,10 +136,7 @@ const KEPT_WORDS: usize = 2;
 /// time, as a translation's or a hack's own mark often sits outside brackets. Empty when nothing
 /// matches on the cart's platform.
 pub fn crcs_by_name(platform: Platform, stem: &str) -> Vec<u32> {
-    let own: Vec<String> = tags(stem)
-        .into_iter()
-        .filter(|t| REGIONS.contains(&t.as_str()))
-        .collect();
+    let own = own_regions(stem);
     let title = title(stem);
     let words: Vec<&str> = title.split(' ').filter(|w| !w.is_empty()).collect();
     for drop in 0..=words.len().saturating_sub(KEPT_WORDS) {
@@ -120,23 +146,56 @@ pub fn crcs_by_name(platform: Platform, stem: &str) -> Vec<u32> {
         }
         let mut ranked = Vec::new();
         for (shelf, name) in platforms(platform).iter().enumerate() {
-            for (crc, dump) in table().get(&(*name, wanted.clone())).into_iter().flatten() {
+            let dumps = table().titles.get(&(*name, wanted.clone()));
+            for (crc, dump) in dumps.into_iter().flatten() {
                 ranked.push(((shelf, tier(dump, &own)), dump, *crc));
             }
         }
-        if ranked.is_empty() {
-            continue;
+        if !ranked.is_empty() {
+            return best_first(ranked);
         }
-        ranked.sort();
-        let mut out: Vec<u32> = Vec::new();
-        for (_, _, crc) in ranked {
-            if !out.contains(&crc) {
-                out.push(crc);
-            }
-        }
-        return out;
     }
     Vec::new()
+}
+
+/// The checksums of the dumps a GBA cart's header game code names, best first as by name. A
+/// translation and a trimmed dump keep the code of the game they were made from, while their
+/// filenames often name it in words No-Intro does not use: "Jimmy Neutron vs Jimmy Negatron" is
+/// AJXE, "Adventures of Jimmy Neutron Boy Genius vs. Jimmy Negatron, The". Empty for any other
+/// platform, and for a code no dump has or that names more than one game.
+pub fn crcs_by_code(platform: Platform, code: &str, stem: &str) -> Vec<u32> {
+    if platform.hardware() != Platform::Gba || !is_code(code) {
+        return Vec::new();
+    }
+    let own = own_regions(stem);
+    let ranked = table()
+        .codes
+        .get(&("GBA", code))
+        .into_iter()
+        .flatten()
+        .map(|(crc, dump)| ((0, tier(dump, &own)), dump, *crc))
+        .collect();
+    best_first(ranked)
+}
+
+type Ranked<'a> = Vec<((usize, (bool, usize)), &'a &'static str, u32)>;
+
+fn best_first(mut ranked: Ranked<'_>) -> Vec<u32> {
+    ranked.sort();
+    let mut out: Vec<u32> = Vec::new();
+    for (_, _, crc) in ranked {
+        if !out.contains(&crc) {
+            out.push(crc);
+        }
+    }
+    out
+}
+
+fn own_regions(stem: &str) -> Vec<String> {
+    tags(stem)
+        .into_iter()
+        .filter(|t| REGIONS.contains(&t.as_str()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -173,6 +232,26 @@ mod tests {
     fn a_title_no_dump_has_finds_nothing() {
         assert!(crcs_by_name(Platform::Gba, "My Homebrew Game (USA)").is_empty());
         assert!(crcs_by_name(Platform::Gba, "(USA)").is_empty());
+    }
+
+    #[test]
+    fn a_game_code_finds_the_game_a_renamed_or_trimmed_dump_was_made_from() {
+        // Named nothing like No-Intro's "Adventures of Jimmy Neutron Boy Genius vs. Jimmy
+        // Negatron, The", so the title finds nothing; the header's code finds both dumps.
+        assert!(crcs_by_name(Platform::Gba, "Jimmy Neutron vs Jimmy Negatron").is_empty());
+        let crcs = crcs_by_code(Platform::Gba, "AJXE", "Jimmy Neutron vs Jimmy Negatron");
+        assert_eq!(crcs, [0xD2CE_D674]);
+        let crcs = crcs_by_code(Platform::Gba, "BJNE", "Jimmy Neutron-Jet Fusion");
+        assert_eq!(crcs, [0x6775_6000]);
+    }
+
+    #[test]
+    fn a_code_shared_by_different_games_or_no_code_finds_nothing() {
+        // Batman - Vengeance and a Quake prototype both carry ABTE.
+        assert!(crcs_by_code(Platform::Gba, "ABTE", "Batman").is_empty());
+        assert!(crcs_by_code(Platform::Gba, "", "Batman").is_empty());
+        assert!(crcs_by_code(Platform::Gba, "ZZZZ", "Batman").is_empty());
+        assert!(crcs_by_code(Platform::Gb, "AJXE", "Jimmy").is_empty());
     }
 
     #[test]

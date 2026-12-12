@@ -9,6 +9,8 @@ pub struct Dump {
     pub file: String,
     pub size: u64,
     pub crc: u32,
+    /// The game code a GBA dump's header carries, "AJXE"; empty where the dat names none.
+    pub serial: String,
 }
 
 pub fn dumps(path: &std::path::Path) -> Vec<Dump> {
@@ -33,12 +35,16 @@ pub fn dumps(path: &std::path::Path) -> Vec<Dump> {
             };
             let crc = after("crc").and_then(|c| u32::from_str_radix(c, 16).ok());
             let size = after("size").and_then(|s| s.parse().ok());
+            let serial = after("serial")
+                .map(|s| s.trim_matches('"').to_owned())
+                .unwrap_or_default();
             if let (Some(crc), Some(size), Some(file)) = (crc, size, quoted(rom)) {
                 out.push(Dump {
                     name: name.clone(),
                     file,
                     size,
                     crc,
+                    serial,
                 });
             }
         }

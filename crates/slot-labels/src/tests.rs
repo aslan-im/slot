@@ -228,3 +228,21 @@ fn a_translation_the_pack_does_not_know_takes_the_label_of_the_game_it_names() {
     let label = from_pack(dir.path(), &cart).unwrap().unwrap();
     assert_eq!(label, dir.path().join(format!("Labels/GBA/{stem}.png")));
 }
+
+#[test]
+fn a_trimmed_dump_named_its_own_way_takes_the_label_its_game_code_names() {
+    let dir = tempfile::tempdir().unwrap();
+    // Trimmed, so no dat lists its checksum, and named nothing like No-Intro's "Adventures of
+    // Jimmy Neutron Boy Genius vs. Jimmy Negatron, The (USA, Europe)", so its title finds nothing.
+    let stem = "Jimmy Neutron vs Jimmy Negatron";
+    let rom = dir.path().join(format!("Games/GBA/{stem}.gba"));
+    std::fs::create_dir_all(rom.parent().unwrap()).unwrap();
+    let mut bytes = vec![0u8; 0x200];
+    bytes[0xAC..0xB0].copy_from_slice(b"AJXE");
+    std::fs::write(&rom, bytes).unwrap();
+    let jpeg = build::cart_label_jpeg(&image_bytes(1000, 574), Platform::Gba).unwrap();
+    write_pack(dir.path(), vec![(0xD2CE_D674, jpeg)]);
+    let cart = Cart { rom, ..cart(stem) };
+    let label = from_pack(dir.path(), &cart).unwrap().unwrap();
+    assert_eq!(label, dir.path().join(format!("Labels/GBA/{stem}.png")));
+}

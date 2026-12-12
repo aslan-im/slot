@@ -151,6 +151,17 @@ fn image(
     got(fetch, &format!("{ART_BASE}{path}"))
 }
 
+/// The index's art for a cart. A translation, a hack or a trimmed dump has a checksum no dump has:
+/// it takes the art of the game its header's code or its name names.
+fn entry_for<'a>(root: &Path, cart: &Cart, index: &'a ArtIndex) -> Option<&'a Entry> {
+    let crc = rom::cached_crc(root, &cart.rom).ok()?;
+    index.get(crc).or_else(|| {
+        slot_labels::crcs_like(cart)
+            .into_iter()
+            .find_map(|other| index.get(other))
+    })
+}
+
 fn label_for(
     root: &Path,
     cart: &Cart,
@@ -158,16 +169,7 @@ fn label_for(
     index: &ArtIndex,
     fetch: &mut dyn FnMut(&str) -> Result<Vec<u8>, UpdateFail>,
 ) -> Result<Option<Vec<u8>>, UpdateFail> {
-    let Ok(crc) = rom::cached_crc(root, &cart.rom) else {
-        return Ok(None);
-    };
-    // A translation or a hack has a checksum no dump has: take the art of the game its name names.
-    let found = index.get(crc).or_else(|| {
-        slot_labels::crcs_by_name(cart.platform, &cart.stem)
-            .into_iter()
-            .find_map(|other| index.get(other))
-    });
-    let Some(entry) = found else {
+    let Some(entry) = entry_for(root, cart, index) else {
         return Ok(None);
     };
     for k in [kind, other(kind)] {
@@ -327,10 +329,7 @@ fn wants_box_art(root: &Path, cart: &Cart, index: &ArtIndex) -> bool {
     if logo.is_file() {
         return false;
     }
-    rom::cached_crc(root, &cart.rom)
-        .ok()
-        .and_then(|crc| index.get(crc))
-        .is_some_and(|e| e.logo.is_some())
+    entry_for(root, cart, index).is_some_and(|e| e.logo.is_some())
 }
 
 fn one_box(
@@ -339,10 +338,7 @@ fn one_box(
     index: &ArtIndex,
     fetch: &(dyn Fn(&str) -> Result<Vec<u8>, UpdateFail> + Sync),
 ) -> BoxOutcome {
-    let Some(entry) = rom::cached_crc(root, &cart.rom)
-        .ok()
-        .and_then(|crc| index.get(crc))
-    else {
+    let Some(entry) = entry_for(root, &cart, index) else {
         return BoxOutcome::Missed(cart.stem);
     };
     let (boxed, logo) = box_art_paths(root, &cart);
@@ -441,10 +437,10 @@ pub fn studio_art_with(
         stem: cart.stem.clone(),
         ..StudioArt::default()
     };
-    let Ok(crc) = rom::cached_crc(root, &cart.rom) else {
+    if rom::cached_crc(root, &cart.rom).is_err() {
         return art;
-    };
-    let entry = index.get(crc);
+    }
+    let entry = entry_for(root, cart, index);
     art.look = entry.and_then(|e| e.look.clone());
     let dir = root.join(make::STUDIO_CACHE);
     let label = make::label_path(root, cart);

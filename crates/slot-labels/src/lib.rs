@@ -10,7 +10,7 @@ mod names;
 mod pack;
 mod source;
 
-pub use names::crcs_by_name;
+pub use names::{crcs_by_code, crcs_by_name};
 
 /// What the examples need to build the LaunchBox index and the packs the way the device reads
 /// them.
@@ -115,12 +115,29 @@ pub fn from_pack(root: &Path, cart: &Cart) -> Result<Option<PathBuf>, Error> {
     }
 }
 
-/// The pack's image for a dump, else for the first dump the cart's title names that it holds.
+/// The No-Intro dumps to try, best first, for a cart whose own checksum names none: those its GBA
+/// header's game code names, then those its filename's title names. Reads the header once and
+/// remembers it.
+pub fn crcs_like(cart: &Cart) -> Vec<u32> {
+    let code = match (cart.code.is_empty(), cart.platform.hardware()) {
+        (true, Platform::Gba) => slot_store::header_index::gba_code(&cart.rom),
+        _ => cart.code.clone(),
+    };
+    let mut crcs = crcs_by_code(cart.platform, &code, &cart.stem);
+    for crc in crcs_by_name(cart.platform, &cart.stem) {
+        if !crcs.contains(&crc) {
+            crcs.push(crc);
+        }
+    }
+    crcs
+}
+
+/// The pack's image for a dump, else for the first dump like it that it holds.
 fn find_by_crc_or_name(pack: &Path, crc: u32, cart: &Cart) -> std::io::Result<Option<Vec<u8>>> {
     if let Some(image) = pack::find(pack, pack::ARTWORK, crc)? {
         return Ok(Some(image));
     }
-    for other in crcs_by_name(cart.platform, &cart.stem) {
+    for other in crcs_like(cart) {
         if let Some(image) = pack::find(pack, pack::ARTWORK, other)? {
             return Ok(Some(image));
         }

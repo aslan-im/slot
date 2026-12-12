@@ -13,6 +13,10 @@
 - A game got from RomM that slot's own label art has nothing for, such as a fan translation, takes its RomM cover as its label.
 - The save sync and the library are ported from [unslot](https://github.com/cloudwithax/unslot) by cloudwithax (GPL-3.0).
 
+### Labels
+
+- A fan translation, a hack or a trimmed dump that slot's label art does not know by its checksum takes the label of the game it was made from. Fetch Missing Art and `Labels/Artwork.pack` look for that game first by the game code in a GBA cart's header, then by the title in the file name. So `Jimmy Neutron vs Jimmy Negatron.gba` gets its label, though No-Intro calls the game "The Adventures of Jimmy Neutron Boy Genius vs. Jimmy Negatron".
+
 ## [1.16.0](https://github.com/slot-cfw/slot/releases/tag/v1.16.0)
 
 - Carts with no label art now get their title handwritten on the plastic in black or white marker.

@@ -154,6 +154,26 @@ fn a_translation_takes_the_art_of_the_game_its_name_names() {
 }
 
 #[test]
+fn a_renamed_trimmed_dump_takes_the_art_its_game_code_names() {
+    let stem = "Jimmy Neutron vs Jimmy Negatron";
+    let mut trimmed = rom(6);
+    trimmed[0xAC..0xB0].copy_from_slice(b"AJXE");
+    let d = card(&[(&format!("{stem}.gba"), &trimmed)]);
+    // Adventures of Jimmy Neutron Boy Genius vs. Jimmy Negatron, The (USA, Europe).
+    let index = index_for(&[(
+        0xD2CE_D674,
+        r#""support-texture":"GBA/support-texture/negatron.png""#,
+    )]);
+    let served = HashMap::from([(format!("{ART}GBA/support-texture/negatron.png"), scan_png())]);
+    let events = run(d.path(), Kind::Real, &index, served, None);
+    assert!(
+        matches!(&events[1], ArtEvent::Landed { stem: s, .. } if s == stem),
+        "{events:?}"
+    );
+    assert!(d.path().join(format!("Labels/GBA/{stem}.png")).is_file());
+}
+
+#[test]
 fn html_from_the_server_is_missed() {
     let a = rom(4);
     let d = card(&[("A.gba", &a)]);

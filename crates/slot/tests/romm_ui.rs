@@ -901,7 +901,9 @@ fn turning_save_sync_off_drops_the_conflicts() {
 mod library {
     use super::*;
     use slot::romm::{Game, Library, Outcome, Shelf};
-    use slot::romm_browse::{GETTING, LOADING, MULTI_FILE, OFFLINE, ON_CARD, PAIR_AGAIN, SEARCH};
+    use slot::romm_browse::{
+        BUSY, GETTING, LOADING, MULTI_FILE, OFFLINE, ON_CARD, PAIR_AGAIN, SEARCH,
+    };
 
     fn game(id: u64, name: &str, file: &str, size: u64, multi: bool) -> Game {
         Game {
@@ -1132,5 +1134,25 @@ mod library {
             line("Game 499", Some("1 KB")),
             "up from the top wraps"
         );
+    }
+
+    #[test]
+    fn a_game_refused_while_another_comes_can_be_asked_for_again() {
+        let (_d, mut a, script) = opened();
+        told(&mut a, &script, RommEvent::Library(library()));
+        press(&mut a, Btn::A);
+        press(&mut a, Btn::Down);
+        press(&mut a, Btn::Down);
+        press(&mut a, Btn::A);
+        told(
+            &mut a,
+            &script,
+            RommEvent::Getting {
+                rom_id: 3,
+                started: false,
+            },
+        );
+        assert_eq!(picked(&a), line("Quest", Some(BUSY)));
+        assert_eq!(a.network_action(), Some("Get"));
     }
 }

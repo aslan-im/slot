@@ -14811,7 +14811,12 @@ impl App {
                         self.romm_getting = Some(rom_id);
                         self.romm_said = None;
                     }
-                    false => self.romm_said = Some((rom_id, "Wait".into())),
+                    false => {
+                        if self.romm_getting == Some(rom_id) {
+                            self.romm_getting = None;
+                        }
+                        self.romm_said = Some((rom_id, crate::romm_browse::BUSY.into()));
+                    }
                 },
                 RommEvent::Got { rom_id, outcome } => {
                     self.romm_getting = None;

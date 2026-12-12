@@ -22,6 +22,8 @@ pub const SEARCH_TITLE: &str = "Search Games";
 pub const ON_CARD: &str = "On Card";
 pub const GETTING: &str = "Getting";
 pub const MULTI_FILE: &str = "Not Supported";
+/// A game asked for while another was still coming.
+pub const BUSY: &str = "Busy";
 
 /// What the library pages know besides the library itself.
 pub struct View<'a> {

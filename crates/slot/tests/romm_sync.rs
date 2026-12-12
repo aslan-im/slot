@@ -11,7 +11,7 @@ use slot::romm::sync::{
 };
 use slot::romm::{
     ApiError, Choice, Conflict, Game, Negotiated, Page, RommConf, SaveApi, SaveUpload, Shelf,
-    SyncAction, SyncOp,
+    SlotSave, SyncAction, SyncOp,
 };
 use slot_store::{Cart, Core, Platform, StateRing};
 
@@ -38,6 +38,10 @@ struct State {
     contents: Vec<(u64, Vec<u8>)>,
     downloaded: Vec<(u64, String)>,
     completed: Vec<(u64, usize, usize)>,
+    /// What RomM answers an upload of a game's save with, when not a success.
+    refused: Vec<(u64, ApiError)>,
+    slots: Vec<(u64, SlotSave)>,
+    slot_asks: Vec<(u64, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -99,7 +103,21 @@ impl SaveApi for Fake {
             file_name: file_name.into(),
             bytes: bytes.to_vec(),
         });
-        Ok(())
+        match self.state().refused.iter().find(|(id, _)| *id == to.rom_id) {
+            Some((_, e)) => Err(e.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn slot_saves(&self, rom_id: u64, slot: &str) -> Result<Vec<SlotSave>, ApiError> {
+        let mut state = self.state();
+        state.slot_asks.push((rom_id, slot.to_string()));
+        Ok(state
+            .slots
+            .iter()
+            .filter(|(id, _)| *id == rom_id)
+            .map(|(_, s)| s.clone())
+            .collect())
     }
 
     fn save_content(&self, save_id: u64) -> Result<Vec<u8>, ApiError> {
@@ -660,4 +678,85 @@ mod worker {
             Some(b"ROMM3".to_vec())
         );
     }
+}
+
+/// RomM asking for the card's save but then refusing it, because its slot moved on since this
+/// device last synced, is a conflict for the player rather than a failure.
+#[test]
+fn an_upload_romm_refuses_as_out_of_date_becomes_a_conflict() {
+    let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"CARD3"))]);
+    let api = romm().answer(Some(5), vec![op(SyncAction::Upload, 3, None)]);
+    {
+        let mut s = api.state();
+        s.refused.push((3, ApiError::Client(409)));
+        s.slots.push((
+            3,
+            SlotSave {
+                id: 8,
+                updated_at: Some("2026-01-01T00:00:00Z".into()),
+            },
+        ));
+        s.slots.push((
+            3,
+            SlotSave {
+                id: 9,
+                updated_at: Some("2026-01-02T03:04:05+00:00".into()),
+            },
+        ));
+    }
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
+    assert_eq!((synced.sent, synced.fetched, synced.failed), (0, 0, 0));
+    assert_eq!(synced.conflicts.len(), 1);
+    let c = &synced.conflicts[0];
+    assert_eq!(
+        (c.rom_id, c.save_id, c.stem.as_str()),
+        (3, 9, "Emerald (USA)")
+    );
+    assert_eq!(c.server_at, parse_rfc3339("2026-01-02T03:04:05Z"));
+    assert_eq!(
+        sav(d.path(), Platform::Gba, "Emerald (USA)"),
+        Some(b"CARD3".to_vec())
+    );
+    let state = api.state();
+    assert_eq!(state.slot_asks, vec![(3, "autosave".to_string())]);
+    assert!(state.downloaded.is_empty());
+    assert_eq!(state.completed, vec![(5, 0, 0)]);
+}
+
+#[test]
+fn a_refused_upload_takes_the_save_romm_named() {
+    let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"CARD3"))]);
+    let mut theirs = op(SyncAction::Upload, 3, Some(7));
+    theirs.server_updated_at = Some("2026-01-02T03:04:05Z".into());
+    let api = romm().answer(None, vec![theirs]);
+    api.state().refused.push((3, ApiError::Client(409)));
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
+    assert_eq!(synced.conflicts.len(), 1);
+    assert_eq!(synced.conflicts[0].save_id, 7);
+    assert_eq!(
+        synced.conflicts[0].server_at,
+        parse_rfc3339("2026-01-02T03:04:05Z")
+    );
+    assert!(api.state().slot_asks.is_empty());
+}
+
+#[test]
+fn a_refused_upload_with_an_empty_slot_fails() {
+    let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"CARD3"))]);
+    let api = romm().answer(Some(5), vec![op(SyncAction::Upload, 3, None)]);
+    api.state().refused.push((3, ApiError::Client(409)));
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
+    assert_eq!((synced.sent, synced.failed), (0, 1));
+    assert!(synced.conflicts.is_empty());
+    assert_eq!(api.state().completed, vec![(5, 0, 1)]);
+}
+
+#[test]
+fn other_refusals_of_an_upload_still_fail() {
+    let d = card_with(&[("GBA", "Emerald (USA).gba", Some(b"CARD3"))]);
+    let api = romm().answer(None, vec![op(SyncAction::Upload, 3, Some(7))]);
+    api.state().refused.push((3, ApiError::Client(400)));
+    let synced = sync_saves(&api, &paired(), d.path(), Core::Gambatte, &|| false).unwrap();
+    assert_eq!((synced.sent, synced.failed), (0, 1));
+    assert!(synced.conflicts.is_empty());
 }

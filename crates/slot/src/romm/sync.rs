@@ -189,7 +189,28 @@ pub fn sync_saves(
             continue;
         };
         let done = match op.action {
-            SyncAction::Upload => send_save(api, k, session, false).map(|()| synced.sent += 1),
+            SyncAction::Upload => match send_save(api, k, session, false) {
+                // RomM's slot moved on since this device last synced it, though it asked for
+                // the card's save: the player settles it like any other conflict.
+                Err(SaveError::Api(ApiError::Client(409))) => {
+                    match slot_head(api, k.rom_id, op.save_id, op.server_updated_at) {
+                        Some((save_id, server_at)) => synced.conflicts.push(Conflict {
+                            rom_id: k.rom_id,
+                            save_id,
+                            platform: k.platform,
+                            stem: k.stem.clone(),
+                            local_at: k.at,
+                            server_at,
+                        }),
+                        None => {
+                            eprintln!("slot: romm: sync: {}: 409 with no save in the slot", k.stem);
+                            synced.failed += 1;
+                        }
+                    }
+                    continue;
+                }
+                sent => sent.map(|()| synced.sent += 1),
+            },
             SyncAction::Download => {
                 fetch_save(api, root, k, op.save_id).map(|()| synced.fetched += 1)
             }
@@ -219,6 +240,30 @@ pub fn sync_saves(
         }
     }
     Ok(synced)
+}
+
+/// The save at the head of a game's slot in RomM, and when it was written: the one RomM named,
+/// or else the newest it lists.
+fn slot_head(
+    api: &dyn SaveApi,
+    rom_id: u64,
+    named: Option<u64>,
+    named_at: Option<String>,
+) -> Option<(u64, Option<i64>)> {
+    if let Some(id) = named {
+        return Some((id, named_at.as_deref().and_then(parse_rfc3339)));
+    }
+    let saves = match api.slot_saves(rom_id, SLOT) {
+        Ok(saves) => saves,
+        Err(e) => {
+            eprintln!("slot: romm: sync: slot of {rom_id}: {e:?}");
+            return None;
+        }
+    };
+    saves
+        .into_iter()
+        .map(|s| (s.id, s.updated_at.as_deref().and_then(parse_rfc3339)))
+        .max_by_key(|&(id, at)| (at, id))
 }
 
 /// Settles a conflict as the player chose: the card's save goes over RomM's, or RomM's over the

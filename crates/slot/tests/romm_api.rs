@@ -244,11 +244,12 @@ mod save_sync {
     use std::thread;
 
     use slot::romm::api::{
-        multipart, parse_negotiated, parse_platforms, parse_roms, platform_for, roms_path,
-        upload_path, SYNC_CONNECT_TIMEOUT,
+        multipart, parse_negotiated, parse_platforms, parse_roms, parse_slot_saves, platform_for,
+        roms_path, slot_saves_path, upload_path, SYNC_CONNECT_TIMEOUT,
     };
     use slot::romm::{
-        sync_api, ApiError, Game, Protocol, RommConf, SaveUpload, Shelf, SyncAction, SyncOp,
+        sync_api, ApiError, Game, Protocol, RommConf, SaveUpload, Shelf, SlotSave, SyncAction,
+        SyncOp,
     };
     use slot_store::Platform;
 
@@ -324,6 +325,33 @@ mod save_sync {
                 server_updated_at: Some("2026-01-02T03:04:05Z".into()),
             }
         );
+    }
+
+    #[test]
+    fn a_slots_saves_are_read_with_their_times() {
+        assert_eq!(
+            slot_saves_path(3, "autosave"),
+            "/api/saves?rom_id=3&slot=autosave"
+        );
+        let saves = parse_slot_saves(
+            r#"[{"id":8,"slot":"autosave","updated_at":"2026-01-01T00:00:00Z"},
+                {"id":9},{"slot":"autosave"}]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            saves,
+            vec![
+                SlotSave {
+                    id: 8,
+                    updated_at: Some("2026-01-01T00:00:00Z".into())
+                },
+                SlotSave {
+                    id: 9,
+                    updated_at: None
+                }
+            ]
+        );
+        assert!(parse_slot_saves("{}").is_err());
     }
 
     #[test]

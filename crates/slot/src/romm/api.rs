@@ -165,6 +165,13 @@ pub struct SyncOp {
     pub server_updated_at: Option<String>,
 }
 
+/// A save RomM holds in a game's slot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotSave {
+    pub id: u64,
+    pub updated_at: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Negotiated {
     pub session: Option<u64>,
@@ -188,6 +195,8 @@ pub trait SaveApi: Send {
     fn roms(&self, shelf: &Shelf, offset: usize) -> Result<Page, ApiError>;
     fn negotiate(&self, body: &serde_json::Value) -> Result<Negotiated, ApiError>;
     fn upload_save(&self, to: &SaveUpload, file_name: &str, bytes: &[u8]) -> Result<(), ApiError>;
+    /// The saves RomM holds for a game in one slot.
+    fn slot_saves(&self, rom_id: u64, slot: &str) -> Result<Vec<SlotSave>, ApiError>;
     fn save_content(&self, save_id: u64) -> Result<Vec<u8>, ApiError>;
     fn downloaded(&self, save_id: u64, content_hash: &str) -> Result<(), ApiError>;
     fn complete(&self, session: u64, done: usize, failed: usize) -> Result<(), ApiError>;
@@ -263,6 +272,24 @@ pub fn parse_negotiated(json: &str) -> Result<Negotiated, ApiError> {
             })
             .collect(),
     })
+}
+
+pub fn parse_slot_saves(json: &str) -> Result<Vec<SlotSave>, ApiError> {
+    let v: serde_json::Value = serde_json::from_str(json).map_err(|_| ApiError::Server(200))?;
+    let list = v.as_array().ok_or(ApiError::Server(200))?;
+    Ok(list
+        .iter()
+        .filter_map(|s| {
+            Some(SlotSave {
+                id: s["id"].as_u64()?,
+                updated_at: s["updated_at"].as_str().map(str::to_string),
+            })
+        })
+        .collect())
+}
+
+pub fn slot_saves_path(rom_id: u64, slot: &str) -> String {
+    format!("/api/saves?rom_id={rom_id}&slot={}", percent_encode(slot))
 }
 
 pub fn roms_path(platform_id: u64, offset: usize) -> String {
@@ -771,6 +798,10 @@ impl SaveApi for HttpApi {
             .send(multipart(&boundary, "saveFile", file_name, bytes))
             .map_err(|_| ApiError::Offline)?;
         ok(reply).map(|_| ())
+    }
+
+    fn slot_saves(&self, rom_id: u64, slot: &str) -> Result<Vec<SlotSave>, ApiError> {
+        parse_slot_saves(&text(ok(self.get(&slot_saves_path(rom_id, slot))?)?)?)
     }
 
     fn save_content(&self, save_id: u64) -> Result<Vec<u8>, ApiError> {

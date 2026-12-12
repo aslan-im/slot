@@ -221,6 +221,23 @@ fn a_game_is_on_the_card_by_system_and_file_or_bare_name() {
 }
 
 #[test]
+fn a_game_is_on_the_card_under_a_differently_tagged_name() {
+    let kart = game(
+        3,
+        Platform::Gba,
+        "Mario Kart: Super Circuit",
+        "Mario Kart - Super Circuit (USA).gba",
+    );
+    assert!(on_card(
+        &[cart(
+            Platform::Gba,
+            "Mario Kart - Super Circuit (Europe) (Rev 1).gba"
+        )],
+        &kart
+    ));
+}
+
+#[test]
 fn sizes_read_in_kb_then_mb() {
     assert_eq!(size_text(0), "");
     assert_eq!(size_text(1), "1 KB");

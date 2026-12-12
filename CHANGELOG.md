@@ -11,6 +11,7 @@
 - Library in Settings → Tools → RomM lists the GB, GBC and GBA games on your server by system. Search finds them by name, and A puts one on the card. The last list read is kept on the card, so it shows at once and without a network.
 - A game in the library opens its page: cover, year, genres, size and description from RomM, with Left and Right for its screenshots and A to get it. Pages are kept in `Cache/romm-art/`, up to about 50 MB.
 - A game got from RomM that slot's own label art has nothing for, such as a fan translation, takes its RomM cover as its label.
+- Library no longer offers a game already on the card again just because its file is tagged differently than RomM's, such as a region or revision tag.
 - The save sync and the library are ported from [unslot](https://github.com/cloudwithax/unslot) by cloudwithax (GPL-3.0).
 
 ### Updates

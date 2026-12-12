@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use slot_store::{Cart, Platform};
+use slot_store::{clean_label, Cart, Platform};
 
 use super::api::{ApiError, Game, SaveApi, Shelf};
 
@@ -181,13 +181,16 @@ pub fn fetch(
     Ok(lib)
 }
 
-/// Whether a game of the library is on the card: a cart of its system with its file's name, or
-/// its name without the extension.
+/// Whether a game of the library is on the card: a cart of its system with its file's name, its
+/// name without the extension, or the same name once region and revision tags are dropped (so a
+/// differently-tagged dump of the same game still counts).
 pub fn on_card<'a>(carts: impl IntoIterator<Item = &'a Cart>, game: &Game) -> bool {
+    let bare = clean_label(&game.fs_name_no_ext).to_lowercase();
     carts.into_iter().any(|c| {
         c.platform == game.platform
             && (c.rom.file_name().and_then(|f| f.to_str()) == Some(game.fs_name.as_str())
-                || c.stem == game.fs_name_no_ext)
+                || c.stem == game.fs_name_no_ext
+                || clean_label(&c.stem).to_lowercase() == bare)
     })
 }
 

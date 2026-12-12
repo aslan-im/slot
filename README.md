@@ -1,6 +1,6 @@
 <div align="center">
 
-<img align="top" src=".github/resources/hero.webp" width="100%" alt="slot. A bespoke, Game Boy-centric frontend for the Anbernic RG SP."><br><a href="https://github.com/slot-cfw/slot/releases/latest"><img align="top" src="https://badges.slot-cfw.fyi/release.svg" width="20.7142%" alt="Download"></a><a href="https://slot-cfw.fyi"><img align="top" src=".github/resources/badges/guide.svg" width="19.5238%" alt="Guide"></a><a href="https://discord.gg/NYRWsSuPUu"><img align="top" src=".github/resources/badges/discord.svg" width="19.5238%" alt="Discord"></a><a href="https://github.com/slot-cfw/slot/stargazers"><img align="top" src="https://badges.slot-cfw.fyi/stars.svg" width="19.5238%" alt="Stars"></a><a href="https://github.com/slot-cfw/slot/releases"><img align="top" src="https://badges.slot-cfw.fyi/downloads.svg" width="20.7142%" alt="Downloads"></a>
+<img align="top" src=".github/resources/hero.webp" width="100%" alt="slot. A bespoke, Game Boy-centric frontend for the Anbernic RG SP.">
 
 </div>
 
@@ -8,102 +8,80 @@
 
 # What is slot?
 
-A fork of [slot](https://github.com/slot-cfw/slot) by Brandon Kowalski. slot is a
-bespoke, Game Boy-centric frontend for the Anbernic RG SP. Brandon wrote slot and its guide.
-This fork follows upstream and adds the features listed below.
+[slot](https://github.com/slot-cfw/slot) by Brandon Kowalski is a bespoke, Game Boy-centric
+frontend for the Anbernic RG SP. Brandon wrote slot and its guide.
+
+This repository is a fork of [pvaibhav's fork](https://github.com/pvaibhav/slot), which gave slot
+120 Hz, Authentic shaders, colour calibration, RetroAchievements, cheats and armGBA. On top of
+that it adds RomM and labels for translations and hacks. Neither upstream takes pull requests,
+so the work here stays here.
 
 Has support for GBA, GBC, and GB titles only.
 
 > [!IMPORTANT]
 > ROMs must be unzipped. slot does not read `.zip` or `.7z` files.
 
-The user guide is upstream's, at [slot-cfw.fyi](https://slot-cfw.fyi). Upstream's release
-notes are in the [changelog](CHANGELOG.md).
+The user guide is upstream's, at [slot-cfw.fyi](https://slot-cfw.fyi). This fork's own pages,
+RomM included, are in [`site/docs/guide`](site/docs/guide/settings.md), and its changes are in the
+[changelog](CHANGELOG.md) under **Unreleased**.
 
 ## What this fork adds
 
-Each feature links to a [wiki](https://github.com/pvaibhav/slot/wiki) page with screenshots, how it works, and what we measured.
+- **RomM in every device build.** Pair slot with your RomM server from
+  **Settings > Tools > RomM**, and games RomM sends land on the card. A card holding one game can
+  still eject once paired, so a second game can arrive.
+- **[RomM save sync.](site/docs/guide/settings.md#romm-save-sync)** **Save Sync** keeps the battery
+  saves of your GB, GBC and GBA games in step with RomM. It is off until you turn it on, and save
+  states are not synced. Your save is backed up to `Saves/<system>/.romm-backup/` before RomM's
+  replaces it, and a save changed on both sides waits in **Conflicts** for you to choose. Needs
+  RomM 5.4.0 or later. A device paired before has to pair again.
+- **[RomM library.](site/docs/guide/settings.md#romm-library)** **Library** lists your server's GB,
+  GBC and GBA games by system, with search. A game opens its page, with cover, screenshots, year,
+  genres, size and description, and A puts it on the card. The list and pages are kept on the card
+  (`Cache/romm-library.json`, `Cache/romm-art/`), so they show at once and offline.
+- **Labels for translations and hacks.** A fan translation, a hack or a trimmed dump has a checksum
+  no No-Intro dump has. Its label now comes from the game it was made from, found by the game code
+  in a GBA cart's header, then by the title in the file name. A RomM game slot still has no label
+  for takes its RomM cover.
+- **Delete Game.** Select on a cart in the studio offers to delete its ROM. Saves, states and the
+  label stay. Kid Mode hides it.
+- **Wi-Fi comes back after ejecting a cart.** It used to stay off until you turned it off and on.
 
-- **[Lower input lag with automatic 120 Hz](https://github.com/pvaibhav/slot/wiki/120-Hz-and-run-ahead)** on supported RG SP, RG34XX SP, and RG34XX
-  panels. Other panel revisions keep their existing refresh rate.
-- **[Automatic CPU scaling](https://github.com/pvaibhav/slot/wiki/CPU-speed-and-battery)** with `schedutil` for GB, GBC, armGBA, gpSP, and paused play.
-  Running GBA games on mGBA use `performance` to keep frames on time.
-- **armGBA is the default GBA core.** It keeps GBA games at full speed under `schedutil`, where mGBA
-  needs `performance`. Press Start on a cart to move it to mGBA or gpSP, or back. Save states belong
-  to the core that made them, so a game's mGBA states are there again when you switch back; battery
-  saves work on every core. GB and GBC games can use armGBA too, and Gambatte stays their default.
-  armGBA can link GBA games over the cable, and a friend who joins from mGBA or gpSP switches to
-  armGBA for the link. That link is new and has only been tested between two simulated devices so
-  far. GB, GBC and Wireless Adapter links still need mGBA or gpSP.
-- **[Authentic LCD shaders](https://github.com/pvaibhav/slot/wiki/Authentic-shader)** recreate the reflective screens' colours, pixel grid, ghosting,
-  and glass, with shadows from the dots and bezel. Game Boy offers Game Boy, Pocket, and
-  Light models. The default bezel is cut from Harlequin's dmg-3x art, with its glass and
-  power light. Pick **Authentic** under **Settings > Screen > your system > Shader**.
-  **Reflection** in the same menu turns the glass's reflection off and keeps its shade.
-  The shaders are also [available for NextUI](https://github.com/pvaibhav/authentic-shaders).
-- ~~**LCD ghosting / interframe blending.**~~ Included upstream since **v1.10.0**
-  as **Frame Blending** under Settings > Screen.
-- ~~**[Frame Blending on the GPU.](https://github.com/pvaibhav/slot/wiki/GPU-frame-blending)**~~ Included upstream since **v1.16.0**.
-  Mix and Ghosting work across cores, including gpSP and Gambatte. Authentic keeps its model-specific LCD response.
-- **[Colour calibration](https://github.com/pvaibhav/slot/wiki/Panel-colour-calibration)** for the RG SP and RG34XXSP panels, based on an accurate 3x1D LUT
-  measured by me. Both white point and gamma curve are corrected. Currently no other firmware
-  has this!
-- ~~Holding POWER **shuts down** directly, without showing a menu.~~
-  Included upstream since **v1.8.0**. Restart is available from Settings > System > About with X.
-- ~~**Home Wi-Fi.**~~ Included upstream since **v1.13.0** as the **Network** menu. Join your
-  network from **System > Wi-Fi**. slot deletes the old `Config/wifi.toml` on first start.
-- **[Wi-Fi stays connected while you play.](https://github.com/pvaibhav/slot/wiki/RetroAchievements#wi-fi-during-a-game)** If Wi-Fi is connected when you put a cart in, it
-  stays connected, so RetroAchievements stay online. slot never starts a connection during a
-  game, because a scan can stall frames.
-- ~~**Online cart label scraping.**~~ Included upstream since **v1.13.0** as **Fetch Missing
-  Art** under Network. No Wi-Fi? Put `Artwork.pack` from the release page in your card's
-  `Labels` folder and slot labels your carts from that instead. It holds 5,472 labels for
-  GB, GBC and GBA in one download. See [Cart labels](https://github.com/pvaibhav/slot/wiki/Cart-labels).
-- **[RetroAchievements.](https://github.com/pvaibhav/slot/wiki/RetroAchievements)** You can earn softcore GB, GBC, and GBA achievements, online or offline.
-  Put your account in `Config/retroachievements.toml` for this to work. slot caches all your
-  games' achievements while Wi-Fi is connected. Once that sync is done, you can play away from
-  Wi-Fi and keep what you earn. It syncs when Wi-Fi connects again. When you play
-  with Wi-Fi connected, your achievements sync in real time with rich presence.
-  A holographic trophy seal on a cart's label shows it's ready to earn achievements offline.
-- ~~**Linking over home Wi-Fi.**~~ Removed. Links use upstream's direct link, which needs no
-  network. Wi-Fi is off during a link, and achievements you earn then sync after it ends.
-- **[Cheats.](https://github.com/pvaibhav/slot/wiki/Cheats)** Put `Cheats.pack` from the release page in `Cheats/`, and a game's cheats from the
-  libretro database appear under **Cheats** in its in-game menu, each with an On/Off switch.
-  slot remembers which are on for each game. To use your own, add a RetroArch `.cht` file named
-  after the ROM to `Cheats/GBA`, `Cheats/GB` or `Cheats/GBC`. Cheats need the mGBA or armGBA core.
-  Gambatte, the default Game Boy core on new cards since v1.14.0, has no cheats yet.
-- ~~**Network time from BaseOS and `slot.local` beside the device's own name.**~~ Included
-  upstream since **v1.15.0**. **Set Automatically** uses BaseOS's network time, and Gamebit
-  answers at `slot.local` alongside `<hostname>.local`, with a numbered name on conflicts.
-- **[Updates from this fork.](https://github.com/pvaibhav/slot/wiki/Updates-and-releases)** System > Check for Updates installs this fork's releases, never
-  upstream's.
+The save sync and the library are ported from [unslot](https://github.com/cloudwithax/unslot)
+by cloudwithax (GPL-3.0).
 
-Your Frame Blending choice carries over when you update.
+## From pvaibhav's fork
 
-With Authentic, GB and GBC games run smoothly at a lower CPU speed, which saves battery.
-GBA games on mGBA run at full speed so they stay smooth.
+Each feature links to pvaibhav's [wiki](https://github.com/pvaibhav/slot/wiki) page.
 
-## How to configure
+- **[Lower input lag with automatic 120 Hz](https://github.com/pvaibhav/slot/wiki/120-Hz-and-run-ahead)**
+  on supported RG SP, RG34XX SP and RG34XX panels.
+- **[Automatic CPU scaling](https://github.com/pvaibhav/slot/wiki/CPU-speed-and-battery)** with
+  `schedutil`. GBA games on mGBA use `performance` to keep frames on time.
+- **armGBA is the default GBA core.** Press Start on a cart to move it to mGBA or gpSP, or back.
+  Save states belong to the core that made them; battery saves work on every core.
+- **[Authentic LCD shaders](https://github.com/pvaibhav/slot/wiki/Authentic-shader)** under
+  **Settings > Screen > your system > Shader**.
+- **[Colour calibration](https://github.com/pvaibhav/slot/wiki/Panel-colour-calibration)** for the
+  RG SP and RG34XXSP panels.
+- **[Wi-Fi stays connected while you play](https://github.com/pvaibhav/slot/wiki/RetroAchievements#wi-fi-during-a-game)**,
+  so RetroAchievements stay online.
+- **[RetroAchievements](https://github.com/pvaibhav/slot/wiki/RetroAchievements)**, softcore, online
+  or offline. Put your account in `Config/retroachievements.toml`.
+- **[Cheats](https://github.com/pvaibhav/slot/wiki/Cheats)** from `Cheats.pack` or your own `.cht`
+  files, on the mGBA and armGBA cores.
 
-Join your Wi-Fi network from **Settings > System > Wi-Fi** in the shelf menu. For RetroAchievements, the release
-includes `Config/retroachievements.toml.example`. Remove `.example` from the name, and fill in
-your account. Everything else is automatic.
+## Getting it
 
-## Versions
+This fork has no releases. Build it and put it on your device yourself:
 
-A release of this fork uses upstream's version with a suffix. `v1.4.0-pvaibhav.1` is the
-first release built on upstream 1.4.0, and `v1.4.0-pvaibhav.2` would be the second.
+- `task build:device` builds `target-device/device/slot` in an arm64 container (Docker), unless the
+  machine is already arm64 Linux.
+- `task deploy:device` builds it with its cores and pushes it onto a device over adb.
 
-The current release is [v1.16.0-pvaibhav.2](https://github.com/pvaibhav/slot/releases/tag/v1.16.0-pvaibhav.2).
-Its [release notes](RELEASE_NOTES.md) describe the changes since the previous fork release.
-
-## Release cadence
-
-This fork is synced to upstream slot releases every day at **07:30 CET Berlin time /
-01:30 EST New York time**. If a new version of slot
-is available, it is merged into this fork and released automatically.
-
-I release new features as I build and test them. They are carried forward in every new release.
+> [!WARNING]
+> **System > Check for Updates** installs pvaibhav's releases. They do not have this fork's
+> features, so an update replaces this build with one without RomM.
 
 ---
 
@@ -170,7 +148,7 @@ artist who saw the bare-bones version and offered to dress it up.
 I understand if my use of AI is a dealbreaker for you. Just know it's the least interesting part of
 what's here.
 
-This fork's additions were written with AI assistance too.
+pvaibhav's additions and this fork's were written with AI assistance too.
 
 Figured I should share the end result of all the wasted water. ✌🏻
 
